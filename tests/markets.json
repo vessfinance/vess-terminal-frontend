@@ -1,0 +1,544 @@
+{
+  "rates": {
+    "rates": [
+      {
+        "protocol": "Aave",
+        "chainId": 42220,
+        "chain": "Celo",
+        "market": "AaveV3Celo",
+        "tx": {
+          "kind": "aave",
+          "pool": "0x3E59A31363E2ad014dcbc521c4a0d5757d9f3402"
+        },
+        "apy": 0.012759619204716863,
+        "ltv": 0.78,
+        "lt": 0.8,
+        "colApy": 0.000052711716851916915,
+        "liquidityUsd": 63045.69897014328,
+        "asset": {
+          "symbol": "USDC",
+          "address": "0xcebA9300f2b948710d2653dD7B07f33A8B32118C",
+          "decimals": 6
+        },
+        "collateral": {
+          "symbol": "WETH",
+          "address": "0xD221812de1BD094f35587EE8E174B07B6167D9Af",
+          "decimals": 18
+        }
+      },
+      {
+        "protocol": "Fluid",
+        "chainId": 137,
+        "chain": "Polygon",
+        "market": "Vault #1",
+        "apy": 0.0238,
+        "ltv": 0.8,
+        "lt": 0.83,
+        "colApy": 0.0043,
+        "liquidityUsd": 226217.65541369485,
+        "asset": {
+          "symbol": "USDC",
+          "address": "0x3c499c542cef5e3811e1192ce70d8cc03d5c3359",
+          "decimals": 6
+        },
+        "collateral": {
+          "symbol": "WETH",
+          "address": "0x7ceb23fd6bc0add59e62ac25578270cff1b9f619",
+          "decimals": 18
+        },
+        "tx": {
+          "kind": "fluid",
+          "vault": "0xeAbBfca72F8a8bf14C4ac59e69ECB2eB69F0811C"
+        }
+      },
+      {
+        "protocol": "Fluid",
+        "chainId": 56,
+        "chain": "BSC",
+        "market": "Vault #12",
+        "apy": 0.0241,
+        "ltv": 0.82,
+        "lt": 0.88,
+        "colApy": 0.0014,
+        "liquidityUsd": 83418.12973817038,
+        "asset": {
+          "symbol": "USDT",
+          "address": "0x55d398326f99059ff775485246999027b3197955",
+          "decimals": 18
+        },
+        "collateral": {
+          "symbol": "ETH",
+          "address": "0x2170ed0880ac9a755fd29b2688956bd959f933f8",
+          "decimals": 18
+        },
+        "tx": {
+          "kind": "fluid",
+          "vault": "0xE16A6f5359ABB1f61cE71e25dD0932e3E00B00eB"
+        }
+      },
+      {
+        "protocol": "Aave",
+        "chainId": 56,
+        "chain": "BNB",
+        "market": "AaveV3BNB",
+        "tx": {
+          "kind": "aave",
+          "pool": "0x6807dc923806fE8Fd134338EABCA509979a7e0cB"
+        },
+        "apy": 0.029053380730284493,
+        "ltv": 0.8,
+        "lt": 0.83,
+        "colApy": 0.0031434743168766567,
+        "liquidityUsd": 27157949.471941594,
+        "asset": {
+          "symbol": "USDT",
+          "address": "0x55d398326f99059fF775485246999027B3197955",
+          "decimals": 18
+        },
+        "collateral": {
+          "symbol": "ETH",
+          "address": "0x2170Ed0880ac9A755fd29B2688956BD959F933F8",
+          "decimals": 18
+        }
+      }
+    ],
+    "lend": [
+      {
+        "side": "lend",
+        "protocol": "Morpho",
+        "chainId": 999,
+        "chain": "HyperEVM",
+        "market": "Gauntlet USDC",
+        "apy": 0.11300635316634176,
+        "tvlUsd": 1196069.622812866,
+        "roomUsd": null,
+        "liquidityUsd": 411226.3144490906,
+        "asset": {
+          "symbol": "USDC",
+          "address": "0xb88339CB7199b77E23DB6E890353E22632Ba630f",
+          "decimals": 6
+        },
+        "tx": {
+          "kind": "vault",
+          "vault": "0x08C00F8279dFF5B0CB5a04d349E7d79708Ceadf3"
+        }
+      },
+      {
+        "side": "lend",
+        "protocol": "Morpho",
+        "chainId": 999,
+        "chain": "HyperEVM",
+        "market": "Felix USDC",
+        "apy": 0.08716177895654671,
+        "tvlUsd": 2361833.137880939,
+        "roomUsd": null,
+        "liquidityUsd": 1369378.2440724312,
+        "asset": {
+          "symbol": "USDC",
+          "address": "0xb88339CB7199b77E23DB6E890353E22632Ba630f",
+          "decimals": 6
+        },
+        "tx": {
+          "kind": "vault",
+          "vault": "0x8A862fD6c12f9ad34C9c2ff45AB2b6712e8CEa27"
+        }
+      },
+      {
+        "side": "lend",
+        "protocol": "Aave",
+        "chainId": 1,
+        "chain": "Ethereum",
+        "market": "AaveV3Ethereum",
+        "tx": {
+          "kind": "aave",
+          "pool": "0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2"
+        },
+        "apy": 0.026895292144635877,
+        "tvlUsd": 2466148324.657267,
+        "roomUsd": 1009952578.9427328,
+        "liquidityUsd": 655260612.809826,
+        "asset": {
+          "symbol": "USDT",
+          "address": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+          "decimals": 6
+        }
+      },
+      {
+        "side": "lend",
+        "protocol": "Morpho",
+        "chainId": 1,
+        "chain": "Ethereum",
+        "market": "Gauntlet USDT Frontier",
+        "apy": 0.022462609869888392,
+        "tvlUsd": 6678566.203780292,
+        "roomUsd": null,
+        "liquidityUsd": 5767087.273483196,
+        "asset": {
+          "symbol": "USDT",
+          "address": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+          "decimals": 6
+        },
+        "tx": {
+          "kind": "vault",
+          "vault": "0x79FD640000F8563A866322483524a4b48f1Ed702"
+        }
+      }
+    ],
+    "ethUsd": 2000,
+    "errors": {},
+    "pt": [
+      {
+        "side": "pt",
+        "protocol": "Morpho",
+        "chainId": 1,
+        "chain": "Ethereum",
+        "market": "PT-apyUSD-11FEB2027",
+        "pendleMarket": "0x313826e7029fdf742f3076741ed220e0e7b4968d",
+        "expiry": "2027-02-11T00:00:00.000Z",
+        "expired": false,
+        "fixedApy": 0.16010450298987866,
+        "underlyingApy": 0.15141781102883173,
+        "pendleLiquidityUsd": 2300634.7264505085,
+        "apy": 0.08066284532468734,
+        "ltv": 0.915,
+        "lt": 0.915,
+        "liquidityUsd": 238093.8535470815,
+        "collateralUsd": 2909928.5203589434,
+        "oraclePx": 0.9699869799594114,
+        "routable": true,
+        "asset": {
+          "symbol": "apxUSD",
+          "address": "0x98A878b1Cd98131B271883B390f68D2c90674665",
+          "decimals": 18
+        },
+        "collateral": {
+          "symbol": "PT-apyUSD-11FEB2027",
+          "address": "0x60b1E75EDE859E496c281d308Bc94B6965Ac4847",
+          "decimals": 18
+        },
+        "tx": {
+          "kind": "morpho",
+          "morpho": "0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb",
+          "marketParams": {
+            "loanToken": "0x98A878b1Cd98131B271883B390f68D2c90674665",
+            "collateralToken": "0x60b1E75EDE859E496c281d308Bc94B6965Ac4847",
+            "oracle": "0x439E85FdF9740CD08626a2361c249a6305a5B0AF",
+            "irm": "0x870aC11D48B15DB9a138Cf899d20F13F79Ba00BC",
+            "lltv": "915000000000000000"
+          }
+        }
+      }
+    ],
+    "fixed": [
+      {
+        "side": "fixed",
+        "chainId": 1,
+        "chain": "Ethereum",
+        "marketId": "0x150db6df16d423b774a8932332ad30d2d4ecf4cb1fc7c8cbb9aa1599e2cd4efd",
+        "maturityId": "0x77c30f81ea3f925981a20ef1f305bd27fbcbe674b9a8f1b5e516ecd9728732ad",
+        "maturesAt": 1798210800,
+        "asset": {
+          "symbol": "USDC",
+          "address": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+          "decimals": 6
+        },
+        "collaterals": [
+          {
+            "symbol": "MORPHO",
+            "address": "0x58D97B57BB95320F9a05dC918Aef65434969c2B2",
+            "decimals": 18,
+            "lltv": 0.625
+          }
+        ],
+        "lendRate": 0.0642,
+        "borrowRate": null,
+        "lendLiq": 400000,
+        "borrowLiq": 0
+      }
+    ]
+  },
+  "perps": {
+    "rows": [
+      {
+        "v": "hl",
+        "dex": "",
+        "id": "ETH",
+        "a": 1,
+        "s": "ETH",
+        "n": "ETH",
+        "c": "crypto",
+        "px": 1423.8,
+        "ch": 0.015042418193483842,
+        "vol": 1345303126.090761,
+        "oi": 1066649981.778359,
+        "fl": -0.02150142,
+        "fs": 0.02150142,
+        "lev": 25,
+        "sz": 4,
+        "iso": false
+      },
+      {
+        "v": "gmx",
+        "id": "0x70d95587d40A2caf56bd97485aB3Eec10Bee6336",
+        "s": "ETH",
+        "n": "ETH",
+        "c": "crypto",
+        "px": 1422.7010145969,
+        "ch": null,
+        "vol": null,
+        "oi": 4169311.8857115908,
+        "fl": 0.038703587466457225,
+        "fs": 0.04129136241071082,
+        "lev": 100,
+        "pool": {
+          "name": "ETH/USD [ETH-USDC]",
+          "idx": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+          "dec": 18,
+          "sym": "ETH",
+          "long": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",
+          "liqL": 32646225.42822575,
+          "liqS": 28972262.064054295,
+          "oiL": 1523301.9678284628,
+          "oiS": 2646009.917883128,
+          "fundL": 0.038703587466457225,
+          "fundS": -0.022281568391415003,
+          "borL": 0,
+          "borS": 0.06357293080212581,
+          "liq": 61618487.49228004
+        }
+      },
+      {
+        "v": "gtrade",
+        "id": 1,
+        "s": "ETH",
+        "n": "ETH",
+        "c": "crypto",
+        "px": 1422.649,
+        "ch": null,
+        "vol": null,
+        "oi": 482720.6539420443,
+        "fl": 0.22475716589150205,
+        "fs": -0.039172635159354714,
+        "lev": 200,
+        "pool": {
+          "oiL": 459741.64509130415,
+          "oiS": 22979.008850740174,
+          "fundL": 0.19476642989150206,
+          "fundS": -0.06916337115935471,
+          "bor": 0.029990735999999997,
+          "fee": 0.00035,
+          "minPos": 285.715,
+          "minLev": 1.1,
+          "spread": 0
+        }
+      },
+      {
+        "v": "lighter",
+        "id": 0,
+        "s": "ETH",
+        "n": "ETH",
+        "c": "crypto",
+        "px": 1424.03,
+        "ch": 0.013250782806717905,
+        "takerFee": 0,
+        "minQuote": 10,
+        "vol": 335671544.256299,
+        "oi": 101549414.837214,
+        "fl": 0.026279999999999994,
+        "fs": -0.026279999999999994,
+        "lev": 50
+      },
+      {
+        "v": "aster",
+        "id": "ETHUSDT",
+        "s": "ETH",
+        "n": "ETH",
+        "c": "crypto",
+        "px": 1423.75,
+        "ch": 0.01737,
+        "vol": 504938237.88,
+        "oi": null,
+        "fl": 0.08292435,
+        "fs": -0.08292435,
+        "lev": null
+      },
+      {
+        "v": "dydx",
+        "id": "ETH-USD",
+        "s": "ETH",
+        "n": "ETH",
+        "c": "crypto",
+        "px": 1422.137519,
+        "ch": 0.017047499821211468,
+        "vol": 55823262.7137,
+        "oi": 27678543.452102564,
+        "fl": 0.2797927777777777,
+        "fs": -0.2797927777777777,
+        "lev": 50
+      }
+    ],
+    "errors": {}
+  },
+  "derive": [
+    {
+      "v": "derive",
+      "id": "ETH-20271231-6000-P",
+      "u": "ETH",
+      "exp": 1830240000,
+      "k": 6000,
+      "t": "P",
+      "bid": null,
+      "ask": null,
+      "bidSz": null,
+      "askSz": null,
+      "mark": null,
+      "iv": null,
+      "delta": null,
+      "gamma": null,
+      "theta": null,
+      "vega": null,
+      "oi": null,
+      "idx": null,
+      "x": {
+        "asset": "0x4BB4C3CDc7562f08e9910A0C7D8bB7e108861eB4",
+        "subId": "2576980377601830240000",
+        "tick": 0.1,
+        "step": 0.01,
+        "min": 0.1,
+        "takerFee": 0.0003,
+        "baseFee": 0.5,
+        "mgr": 1,
+        "cur": "ETH"
+      }
+    },
+    {
+      "v": "derive",
+      "id": "ETH-20271231-6000-C",
+      "u": "ETH",
+      "exp": 1830240000,
+      "k": 6000,
+      "t": "C",
+      "bid": null,
+      "ask": null,
+      "bidSz": null,
+      "askSz": null,
+      "mark": null,
+      "iv": null,
+      "delta": null,
+      "gamma": null,
+      "theta": null,
+      "vega": null,
+      "oi": null,
+      "idx": null,
+      "x": {
+        "asset": "0x4BB4C3CDc7562f08e9910A0C7D8bB7e108861eB4",
+        "subId": "39614083834112546398602215168",
+        "tick": 0.1,
+        "step": 0.01,
+        "min": 0.1,
+        "takerFee": 0.0003,
+        "baseFee": 0.5,
+        "mgr": 1,
+        "cur": "ETH"
+      }
+    },
+    {
+      "v": "derive",
+      "id": "ETH-20271231-5500-P",
+      "u": "ETH",
+      "exp": 1830240000,
+      "k": 5500,
+      "t": "P",
+      "bid": null,
+      "ask": null,
+      "bidSz": null,
+      "askSz": null,
+      "mark": null,
+      "iv": null,
+      "delta": null,
+      "gamma": null,
+      "theta": null,
+      "vega": null,
+      "oi": null,
+      "idx": null,
+      "x": {
+        "asset": "0x4BB4C3CDc7562f08e9910A0C7D8bB7e108861eB4",
+        "subId": "2362232012801830240000",
+        "tick": 0.1,
+        "step": 0.01,
+        "min": 0.1,
+        "takerFee": 0.0003,
+        "baseFee": 0.5,
+        "mgr": 1,
+        "cur": "ETH"
+      }
+    },
+    {
+      "v": "derive",
+      "id": "ETH-20271231-5500-C",
+      "u": "ETH",
+      "exp": 1830240000,
+      "k": 5500,
+      "t": "C",
+      "bid": null,
+      "ask": null,
+      "bidSz": null,
+      "askSz": null,
+      "mark": null,
+      "iv": null,
+      "delta": null,
+      "gamma": null,
+      "theta": null,
+      "vega": null,
+      "oi": null,
+      "idx": null,
+      "x": {
+        "asset": "0x4BB4C3CDc7562f08e9910A0C7D8bB7e108861eB4",
+        "subId": "39614083619364181598602215168",
+        "tick": 0.1,
+        "step": 0.01,
+        "min": 0.1,
+        "takerFee": 0.0003,
+        "baseFee": 0.5,
+        "mgr": 1,
+        "cur": "ETH"
+      }
+    }
+  ],
+  "rysk": [
+    {
+      "asset": "AAVE",
+      "underlying": "AAVE",
+      "chainId": 1,
+      "currency": "USDT",
+      "type": "call",
+      "assetAddress": "0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9",
+      "collateralAsset": "0x7fc66500c84a76ad7e9c93437bfc5ac33e2ddae9",
+      "usd": "0xdac17f958d2ee523a2206206994597c13d831ec7",
+      "decimals": 18,
+      "minTradeSize": "10000000000000000000",
+      "maxTradeSize": "1000000000000000000000",
+      "expiry": 1797580800,
+      "strike": 95,
+      "spot": 90.81874692,
+      "apr": 1.1417935914603188
+    },
+    {
+      "asset": "UBTC",
+      "underlying": "BTC",
+      "chainId": 999,
+      "currency": "USDT0",
+      "type": "put",
+      "assetAddress": "0x9fdbda0a5e284c32744d2f17ee5c74b284993463",
+      "collateralAsset": "0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb",
+      "usd": "0xb8ce59fc3717ada4c02eadf9682a9e934f625ebb",
+      "decimals": 6,
+      "minTradeSize": "25000000000000000",
+      "maxTradeSize": "5000000000000000000",
+      "expiry": 1801209600,
+      "strike": 30000,
+      "spot": 48508.76,
+      "apr": 0.10029273491494191
+    }
+  ]
+}

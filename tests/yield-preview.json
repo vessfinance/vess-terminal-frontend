@@ -1,0 +1,55 @@
+{
+  "instruments": [
+    {
+      "base_asset_address": "0xd0711b9eBE84b778483709CDe62BacFDBAE13623",
+      "base_asset_sub_id": "39614100584485000798575603968",
+      "instrument_name": "BTC-20270226-45000-C",
+      "is_active": true
+    },
+    {
+      "base_asset_address": "0xd0711b9eBE84b778483709CDe62BacFDBAE13623",
+      "base_asset_sub_id": "19327352832001803628800",
+      "instrument_name": "BTC-20270226-45000-P",
+      "is_active": true
+    },
+    {
+      "base_asset_address": "0xDBa83C0C654DB1cd914FA2710bA743e925B53086",
+      "base_asset_sub_id": "0",
+      "instrument_name": "BTC-PERP",
+      "is_active": true
+    }
+  ],
+  "params": {
+    "legs": [
+      {
+        "instrument_name": "BTC-20270226-45000-C",
+        "amount": "0.1",
+        "price": "4800",
+        "direction": "buy"
+      },
+      {
+        "instrument_name": "BTC-20270226-45000-P",
+        "amount": "0.1",
+        "price": "4900",
+        "direction": "sell"
+      },
+      {
+        "instrument_name": "BTC-PERP",
+        "amount": "0.1",
+        "price": "44000",
+        "direction": "sell"
+      }
+    ],
+    "subaccount_id": 125471,
+    "signer": "0xcE58770F47d2Bf8e974ac3ba62a25c49e32d9d14",
+    "nonce": "12345",
+    "direction": "buy",
+    "max_fee": "20",
+    "signature_expiry_sec": 1797585096
+  },
+  "debug": {
+    "encoded_data": "0x280876e11d14d15fc11927c1f495f7738099f0213eb92cd08e17b56a868e94b5000000000000000000000000000000000000000000000001158e460913d00000",
+    "legs_hash": "0x280876e11d14d15fc11927c1f495f7738099f0213eb92cd08e17b56a868e94b5",
+    "typed_data_hash": "0x6499b27c921f16e83e04b0e89191871ad2f2088fc2db76e61cb26d8053c1acbc"
+  }
+}

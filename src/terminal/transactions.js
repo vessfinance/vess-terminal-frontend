@@ -1,0 +1,131 @@
+import { ethers } from 'ethers';
+import { walletProvider } from './wallet.js';
+import { terminalState } from './state.js';
+import { same, FORK, log, sendTx, recordTransaction } from './app.js';
+import { deadline, userError, timing } from './runtime.js';
+
+// Build the complete plan before the first signature, including on non-atomic wallets.
+
+async function checkWallet(plan) {
+  plan.signal?.throwIfAborted();
+  if (plan.expiresAt && Date.now() >= plan.expiresAt) throw Error('The quote expired. Request a fresh quote.');
+  const provider = walletProvider();
+  const [chain, accounts] = await Promise.all([
+    provider.request({ method: 'eth_chainId' }),
+    provider.request({ method: 'eth_accounts' }),
+  ]);
+  if (
+    plan.signal?.aborted ||
+    provider !== plan.provider ||
+    plan.revision !== terminalState.walletRevision ||
+    terminalState.account !== plan.owner ||
+    !accounts.some((a) => same(a, plan.owner)) ||
+    Number(chain) !== plan.chain
+  ) {
+    throw Error('Wallet or network changed. Check the account and network before continuing.');
+  }
+}
+async function openBatch(chainId, signer) {
+  if (terminalState.batch) throw Error('Finish the previous action first.');
+  const plan = {
+    chain: FORK && Number(chainId) === 1 ? FORK : Number(chainId),
+    owner: terminalState.account,
+    revision: terminalState.walletRevision,
+    provider: walletProvider(),
+    atomic: false,
+    calls: [],
+  };
+  if (!plan.owner || !same(await signer.getAddress(), plan.owner))
+    throw Error('Wallet changed. Review the action again.');
+  await checkWallet(plan);
+  const chain = ethers.toQuantity(plan.chain);
+  try {
+    const caps = await deadline(
+      plan.provider.request({ method: 'wallet_getCapabilities', params: [plan.owner, [chain]] }),
+      3500,
+      'Wallet capabilities unavailable.',
+    );
+    const c = caps?.[chain];
+    plan.atomic = ['supported', 'ready'].includes(c?.atomic?.status) || !!c?.atomicBatch?.supported;
+  } catch {
+    /* Standard EIP-1193 wallets confirm individual calls. */
+  }
+  await checkWallet(plan);
+  if (terminalState.batch) throw Error('Finish the previous action first.');
+  terminalState.batch = plan;
+  log(plan.atomic ? 'Confirm this action once in your wallet.' : 'Your wallet confirms each step separately.');
+}
+async function flushBatch(what) {
+  const plan = terminalState.batch;
+  terminalState.batch = null;
+  if (!plan?.calls.length) throw Error('No calls to send.');
+  const { calls, revision, owner, provider, chain, atomic } = plan;
+  await checkWallet(plan);
+  if (!atomic) {
+    const confirmed = [];
+    let hash;
+    for (const { label, s, tx } of calls) {
+      const step = 'Step ' + (confirmed.length + 1) + ' of ' + calls.length + ' · ' + label;
+      try {
+        await checkWallet(plan);
+        hash = await sendTx(step, s, tx, plan);
+        confirmed.push(label);
+      } catch (error) {
+        const recovery = confirmed.includes('Supply collateral')
+          ? 'Collateral is supplied. Check My loans to withdraw it.'
+          : 'Check your wallet and positions before retrying.';
+        throw Error(
+          step +
+            ' stopped. ' +
+            userError(error) +
+            (confirmed.length ? ' Confirmed: ' + confirmed.join(', ') + '. ' + recovery : ''),
+        );
+      }
+    }
+    return hash;
+  }
+  log(what + ' · ' + calls.map((c) => c.label).join(' → ') + '. Confirm once in your wallet…');
+  const result = await provider.request({
+    method: 'wallet_sendCalls',
+    params: [
+      {
+        version: '2.0.0',
+        chainId: ethers.toQuantity(chain),
+        from: owner,
+        atomicRequired: true,
+        calls: calls.map(({ tx }) => ({ to: tx.to, data: tx.data, value: ethers.toQuantity(tx.value ?? 0n) })),
+      },
+    ],
+  });
+  const id = typeof result === 'string' ? result : result?.id;
+  const until = Date.now() + timing.status;
+  const unknown = 'Confirmation unknown. Check wallet history before retrying' + (id ? ' (' + id + ')' : '') + '.';
+  if (!id) throw Error(unknown);
+  while (Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, Math.min(1500, until - Date.now())));
+    const left = until - Date.now();
+    if (left <= 0) break;
+    const status = await deadline(
+      provider.request({ method: 'wallet_getCallsStatus', params: [id] }),
+      left,
+      unknown,
+    ).catch(() => {
+      throw Error(unknown);
+    });
+    if (
+      status?.status >= 400 ||
+      status?.status === 'FAILED' ||
+      status?.receipts?.some((r) => Number(r.status) === 0)
+    )
+      throw Error(what + ' failed. Check receipts in your wallet before retrying.');
+    if (status?.status === 200 || status?.status === 'CONFIRMED') {
+      const hash = status.receipts?.at(-1)?.transactionHash;
+      recordTransaction(revision, what, hash);
+      log(what + ' confirmed ✓', 'ok');
+      return hash;
+    }
+  }
+  throw Error(unknown);
+}
+
+export { checkWallet, openBatch, flushBatch };
