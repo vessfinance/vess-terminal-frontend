@@ -6,15 +6,16 @@ export default function Home({ view }) {
         <span className="chip" id="hWallet">
           <i></i>No wallet
         </span>
-        <select className="sel" id="hChain" aria-label="Network">
-          <option value="">All networks &amp; exchanges</option>
-        </select>
+        <button className="sel" type="button" id="hChain" disabled>
+          All networks &amp; exchanges
+        </button>
         <button className="btn btn-sm" id="hRefresh" type="button" hidden>
           Refresh
         </button>
         <span className="muted" id="hState"></span>
       </div>
       <Summary />
+      <section className="panel" id="hRewards" aria-label="Merkl rewards" hidden />
       <section className="panel" id="hIdeas" aria-labelledby="hIdeasTitle" hidden>
         <div className="panel-h">
           <h2 id="hIdeasTitle">Compare your rates</h2>

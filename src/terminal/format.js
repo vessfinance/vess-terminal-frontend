@@ -31,3 +31,14 @@ function heat(t) {
   return `rgb(${c0.map((v, i) => Math.round(v + (c1[i] - v) * f)).join(',')})`;
 }
 export { fmtUsd, money, pct, heat };
+
+// Group the whole part without rounding the fractional digits through Number.
+export function quantity(exact) {
+  const [whole, fraction] = String(exact).split('.');
+  return BigInt(whole).toLocaleString('en-US') + (fraction && fraction !== '0' ? '.' + fraction : '');
+}
+export function balanceUsd(value) {
+  if (!Number.isFinite(value)) return '';
+  if (value && Math.abs(value) < 0.01) return (value < 0 ? '−' : '') + '<$0.01';
+  return value.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+}

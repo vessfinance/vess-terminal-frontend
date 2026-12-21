@@ -349,6 +349,39 @@
 .y-ticket select {
   width: 100%;
 }
+.y-ticket select {
+  color: var(--fg);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+@supports (appearance: base-select) {
+  .y-ticket select,
+  .y-ticket select::picker(select) {
+    appearance: base-select;
+  }
+  .y-ticket select::picker(select) {
+    margin-top: 5px;
+    padding: 5px;
+    border: 1px solid var(--line2);
+    border-radius: 14px;
+    background: #222625;
+    color: var(--fg);
+    box-shadow: 0 12px 32px #0006;
+  }
+  .y-ticket option {
+    padding: 10px;
+    border-radius: 9px;
+  }
+  .y-ticket option:checked,
+  .y-ticket option:hover {
+    background: #ffffff0f;
+  }
+  .y-ticket option::checkmark {
+    order: 1;
+    color: var(--accent);
+    margin-left: auto;
+  }
+}
 .y-input,
 .y-ticket select {
   background: var(--bg);

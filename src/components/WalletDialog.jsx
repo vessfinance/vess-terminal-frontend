@@ -1,32 +1,53 @@
 import { useSyncExternalStore } from 'react';
 import { pickerStore } from '../terminal/stores.js';
+
 export default function WalletDialog() {
-  const screen = useSyncExternalStore(pickerStore.subscribe, pickerStore.get);
+  const { title, message, choices, back } = useSyncExternalStore(pickerStore.subscribe, pickerStore.get);
   return (
-    <>
-      <dialog className="panel" id="walletDialog" aria-labelledby="walletTitle" aria-describedby="walletHint">
-        <div className="panel-h">
-          <h2 id="walletTitle">{screen.title}</h2>
-          <button className="btn btn-sm" type="button" id="walletCancel">
-            Cancel
+    <dialog id="walletDialog" aria-labelledby="walletTitle" aria-describedby={message ? 'walletHint' : undefined}>
+      <header>
+        {back && (
+          <button type="button" aria-label="Back to wallets" onClick={back}>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M19 12H5m7-7-7 7 7 7" />
+            </svg>
           </button>
-        </div>
-        <p id="walletHint" role="status">
-          {screen.message}
-        </p>
-        <p className="fine">On a phone, open Vess in your wallet’s browser.</p>
-        <label className="fine">
-          <input type="checkbox" id="rememberWallet" defaultChecked /> Reconnect this wallet on reload in this tab
-        </label>
-        <div id="walletChoices">
-          {screen.choices.map(({ label, icon, action, address }, i) => (
-            <button key={i + '-' + label} type="button" className={address ? 'btn num' : 'btn'} onClick={action}>
-              {icon && <img src={icon} alt="" />}
-              {label}
-            </button>
-          ))}
-        </div>
-      </dialog>
-    </>
+        )}
+        <h2 id="walletTitle">{title}</h2>
+        <button type="button" id="walletCancel" aria-label="Close">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m6 6 12 12M18 6 6 18" />
+          </svg>
+        </button>
+      </header>
+      <p id="walletHint" role="status">
+        {message}
+      </p>
+      <div id="walletChoices">
+        {choices.map(({ label, icon, action, address, wallet }, i) => (
+          <button
+            key={i + '-' + label}
+            type="button"
+            className={address ? 'wallet-row num' : wallet ? 'wallet-row' : 'wallet-more'}
+            onClick={action}
+          >
+            {wallet && (
+              <span className="wallet-logo" aria-hidden="true" data-initial={label[0].toUpperCase()}>
+                {icon && (
+                  <img
+                    src={icon}
+                    alt=""
+                    onError={(e) => {
+                      e.currentTarget.hidden = true;
+                    }}
+                  />
+                )}
+              </span>
+            )}
+            {label}
+          </button>
+        ))}
+      </div>
+    </dialog>
   );
 }

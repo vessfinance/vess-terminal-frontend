@@ -1,3 +1,4 @@
+import { setPicker } from './picker.js';
 import { ethers } from 'ethers';
 import { venueFetch, measure, userError } from './runtime.js';
 import { validatePendle, validateMarket } from './safety.js';
@@ -328,15 +329,24 @@ async function renderPT() {
         Date.parse(x.expiry) > Date.parse(r.expiry) - 864e5,
     );
     const cur = $('ptRollTo').value;
-    $('ptRollTo').innerHTML = opts.length
-      ? opts
-          .map(
-            (x) =>
-              `<option value="${ptKey(x)}">${esc(x.market)} · ${ptDate(x)} · fixed ${pct(x.fixedApy)} · net ${pct(ptNetAt(x, Math.min(ptS.L, maxLeverage(x.ltv))))} at ${lx(Math.min(ptS.L, maxLeverage(x.ltv)))}</option>`,
-          )
-          .join('')
-      : '<option value="">No later maturity with the same borrow asset</option>';
-    if (opts.some((x) => ptKey(x) === cur)) $('ptRollTo').value = cur;
+    setPicker(
+      $('ptRollTo'),
+      opts.length
+        ? opts.map((x) => ({
+            value: ptKey(x),
+            label: x.market + ' · ' + ptDate(x),
+            detail:
+              'Fixed ' +
+              pct(x.fixedApy) +
+              ' · net ' +
+              pct(ptNetAt(x, Math.min(ptS.L, maxLeverage(x.ltv)))) +
+              ' at ' +
+              lx(Math.min(ptS.L, maxLeverage(x.ltv))),
+            token: { ...x.collateral, chainId: x.chainId },
+          }))
+        : [{ value: '', label: 'No later maturity with the same borrow asset' }],
+      cur,
+    );
   }
   const n = plan?.legs.length || 0,
     up = plan?.legs[0]?.borrow != null;

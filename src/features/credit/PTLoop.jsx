@@ -90,7 +90,7 @@ export default function PTLoop({ view }) {
             </div>
             <div className="field" id="ptRollF" hidden>
               <label htmlFor="ptRollTo">Roll into</label>
-              <select className="sel" id="ptRollTo" style={{ width: '100%' }}></select>
+              <button type="button" className="sel" id="ptRollTo" style={{ width: '100%' }} />
             </div>
             <label className="sw" id="ptKeepF" hidden>
               <input type="checkbox" id="ptKeep" />

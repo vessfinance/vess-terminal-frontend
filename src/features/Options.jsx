@@ -26,14 +26,16 @@ export default function Options({ view }) {
               <div className="ticket-body">
                 <div className="rysk-filters">
                   <label>
-                    Network<select className="sel" id="ryskNetwork"></select>
+                    Network
+                    <button type="button" className="sel" id="ryskNetwork" />
                   </label>
                   <label>
-                    Asset<select className="sel" id="ryskAsset"></select>
+                    Asset
+                    <button type="button" className="sel" id="ryskAsset" />
                   </label>
                   <label>
                     <span id="ryskCurrencyLabel"></span>
-                    <select className="sel" id="ryskCurrency"></select>
+                    <button type="button" className="sel" id="ryskCurrency" />
                   </label>
                 </div>
                 <div className="chips op-days" id="ryskDays" aria-label="Expiry"></div>

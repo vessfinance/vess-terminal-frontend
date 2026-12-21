@@ -1,3 +1,4 @@
+import { setPicker } from './picker.js';
 import { ethers } from 'ethers';
 import { apiJson, userError, measure, timing, mapBounded, reviewAction } from './runtime.js';
 import { $ } from './shared.js';
@@ -28,12 +29,16 @@ async function marketJson(url) {
   return apiJson(url);
 }
 
-function ryskSelect(id, values, selected, label = String) {
+function ryskSelect(id, values, selected, info) {
   const select = $(id);
   const choices = [...new Set(values)];
-  select.replaceChildren(...choices.map((value) => new Option(label(value), value)));
+
   const value = choices.includes(selected) ? selected : choices[0];
-  select.value = value;
+  setPicker(
+    select,
+    choices.map((v) => ({ value: v, label: String(v), ...info(v) })),
+    value,
+  );
   return value;
 }
 
@@ -54,15 +59,18 @@ function renderRysk() {
     'ryskNetwork',
     markets.map((r) => r.chainId),
     state.chainId ?? 999,
-    (id) => networks[id] || String(id),
+    (id) => ({ network: id, label: networks[id] || String(id) }),
   );
   const network = markets.filter((r) => r.chainId === state.chainId);
-  state.asset = ryskSelect('ryskAsset', network.map((r) => r.asset).sort(), state.asset || 'WHYPE');
+  state.asset = ryskSelect('ryskAsset', network.map((r) => r.asset).sort(), state.asset || 'WHYPE', (symbol) => ({
+    token: { chainId: state.chainId, address: network.find((r) => r.asset === symbol).assetAddress },
+  }));
   const assets = network.filter((r) => r.asset === state.asset);
   state.currency = ryskSelect(
     'ryskCurrency',
     assets.map((r) => r.currency),
     state.currency || 'USDC',
+    (symbol) => ({ token: { chainId: state.chainId, address: assets.find((r) => r.currency === symbol).usd } }),
   );
   const series = assets.filter((r) => r.currency === state.currency);
   const expiries = [...new Set(series.map((r) => r.expiry))].sort((a, b) => a - b);

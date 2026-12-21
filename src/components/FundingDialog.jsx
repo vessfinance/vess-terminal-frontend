@@ -14,9 +14,13 @@ export default function FundingDialog() {
         <div className="ticket-body">
           <section id="fundForm">
             <label htmlFor="fundChain">Pay from</label>
-            <select id="fundChain" className="sel"></select>
+            <button type="button" id="fundChain" className="sel">
+              Choose network
+            </button>
             <label htmlFor="fundToken">Source token</label>
-            <select id="fundToken" className="sel"></select>
+            <button type="button" id="fundToken" className="sel">
+              Choose token
+            </button>
             <div className="field">
               <label htmlFor="fundAmt">
                 You send <span className="num" id="fundBalance"></span>

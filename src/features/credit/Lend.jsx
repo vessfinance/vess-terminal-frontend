@@ -9,8 +9,8 @@ export default function Lend({ view }) {
             Earn on your stablecoins at the <span className="fire">highest rate</span> in DeFi.
           </h1>
           <p>
-            Vess compares Aave, Morpho vaults, Spark and Fluid on every network, every minute. Deposit USDC or USDT
-            in one confirmation and withdraw whenever you want.
+            Vess compares Aave, Morpho vaults, Spark and Fluid on every network, every minute. Compare base APY and
+            Merkl rewards for USDC and USDT. Incentives depend on eligibility.
           </p>
         </div>
         <dl className="stats">
@@ -57,19 +57,12 @@ export default function Lend({ view }) {
               </div>
             </div>
             <div className="field">
-              <label>Network</label>
-              <div className="dd" id="lendDD">
-                <button type="button" className="dd-btn" aria-haspopup="listbox" aria-expanded="false">
-                  <b id="lendChainLabel">All networks</b>
-                  <span className="num" id="lendChainMeta"></span>
-                  <svg width="12" height="8" viewBox="0 0 12 8" aria-hidden="true">
-                    <path d="M1 1.5l5 5 5-5" fill="none" stroke="currentColor" strokeWidth="1.6" />
-                  </svg>
-                </button>
-                <div className="dd-list" role="listbox" id="lendChainList" hidden></div>
-              </div>
+              <label htmlFor="lendDD">Network</label>
+              <button type="button" className="sel network-select" id="lendDD">
+                All networks
+              </button>
             </div>
-            <section id="lendBest" aria-live="polite">
+            <section id="lendBest" tabIndex={-1} aria-live="polite">
               <p className="empty">Checking every market for the best rate…</p>
             </section>
           </div>
@@ -77,11 +70,11 @@ export default function Lend({ view }) {
         <section className="panel">
           <div className="panel-h">
             <h2>
-              All lending markets <span className="muted" id="lendCount"></span>
+              Lending markets <span className="muted" id="lendCount"></span>
             </h2>
-            <span className="muted hide-sm">
-              Highest rate first. Markets that can't take your amount are hidden.
-            </span>
+            <button type="button" id="lendMerkl" aria-pressed="false" hidden>
+              Merkl rewards
+            </button>
           </div>
           <div className="table-wrap">
             <table>
@@ -90,7 +83,7 @@ export default function Lend({ view }) {
                   <th>Protocol</th>
                   <th className="hide-sm">Network</th>
                   <th className="r" title="Variable yearly yield, after fees. Moves with demand.">
-                    APY
+                    Base APY
                   </th>
                   <th className="r hide-sm hide-md" title="What your deposit earns over a year at today's rate.">
                     Earn / year

@@ -15,7 +15,7 @@ export default function WithdrawalDialog() {
           <section id="wdForm">
             <div id="wdSubRow">
               <label htmlFor="wdSub">Derive subaccount</label>
-              <select className="sel" id="wdSub"></select>
+              <button type="button" className="sel" id="wdSub" />
             </div>
             <div className="field">
               <label htmlFor="wdAmount" id="wdAmountLabel">
@@ -36,9 +36,9 @@ export default function WithdrawalDialog() {
               </div>
             </div>
             <label htmlFor="wdChain">Receive on</label>
-            <select className="sel" id="wdChain"></select>
+            <button type="button" className="sel" id="wdChain" />
             <label htmlFor="wdToken">Receive token</label>
-            <select className="sel" id="wdToken"></select>
+            <button type="button" className="sel" id="wdToken" />
           </section>
           <p id="wdPath"></p>
           <div id="wdReview"></div>

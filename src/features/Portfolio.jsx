@@ -1,3 +1,4 @@
+import { quantity } from '../terminal/format.js';
 import { useState, useSyncExternalStore } from 'react';
 import { accountStore, holdingsStore, activityStore } from '../terminal/stores.js';
 
@@ -5,6 +6,7 @@ const useStore = (store) => useSyncExternalStore(store.subscribe, store.get);
 const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const labels = { w: '', x: '', s: 'Supplied · ', d: 'Borrowed · ' };
 const head = 'panel-h tw:flex tw:items-center tw:justify-between tw:gap-3 tw:px-5 tw:py-4';
+const shimmer = <span className="pf-shimmer" aria-hidden="true" />;
 export function Summary() {
   const owner = useStore(accountStore),
     info = useStore(holdingsStore);
@@ -30,23 +32,25 @@ export function Summary() {
           Connect wallet
         </button>
       </div>
-      <div className="pf" id="hPortfolio" hidden={!owner}>
+      <div className="pf" id="hPortfolio" hidden={!owner} aria-busy={!!owner && !info}>
         <div className="tw:text-muted tw:text-[13px]">
-          Net worth · {!info || info.loading ? 'updating' : info.notes.length ? 'partial' : 'estimated'}
+          Net worth · {!info ? 'updating' : info.notes.length ? 'partial' : 'estimated'}
         </div>
-        <div className="pf-net num">{!info || info.pending ? '…' : usd.format(info.net)}</div>
+        <div className="pf-net num">{info ? usd.format(info.net) : shimmer}</div>
         <div className="pf-split">
           {parts.map(([k, label, value]) => (
             <span key={k} className={k}>
               {label}
-              <b>{usd.format(value)}</b>
+              <b>{info ? usd.format(value) : shimmer}</b>
             </span>
           ))}
         </div>
         <div className="stack" aria-hidden="true">
-          {parts.map(([k, , value]) => (
-            <i key={k} className={k} style={{ width: (Math.abs(value) / total) * 100 + '%' }} />
-          ))}
+          {!info
+            ? shimmer
+            : parts.map(([k, , value]) => (
+                <i key={k} className={k} style={{ width: (Math.abs(value) / total) * 100 + '%' }} />
+              ))}
         </div>
       </div>
       <p className="hnote" id="hNote" hidden={!info?.notes.length}>
@@ -56,8 +60,9 @@ export function Summary() {
   );
 }
 function Balance({ token: t }) {
-  const amount =
-    t.amt == null
+  const amount = t.exact
+    ? quantity(t.exact)
+    : t.amt == null
       ? '—'
       : Math.abs(t.amt) >= 1e12 || (t.amt && Math.abs(t.amt) < 1e-8)
         ? t.amt.toExponential(4)
@@ -69,14 +74,27 @@ function Balance({ token: t }) {
         ? (t.usd < 0 ? '−' : '') + '<$0.01'
         : usd.format(t.usd);
   const contract =
-    t.address && !/^0x0{40}$/i.test(t.address) && !t.icon && t.usd == null
+    t.address && !/^0x0{40}$/i.test(t.address) && t.usd == null
       ? ' · ' + t.address.slice(0, 6) + '…' + t.address.slice(-4)
       : '';
   return (
     <li className={'pf-line ' + t.kind}>
       <span className="pf-asset" title={t.address || t.symbol}>
-        <span className="coin" aria-hidden="true">
-          {t.icon ? <img src={t.icon} width="34" height="34" alt="" /> : t.symbol.slice(0, 2).toUpperCase()}
+        <span className="coin" data-symbol={t.symbol.slice(0, 2).toUpperCase()} aria-hidden="true">
+          {t.icon && (
+            <img
+              key={t.icon}
+              src={t.icon}
+              width="34"
+              height="34"
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              alt=""
+              onError={(e) => {
+                e.currentTarget.hidden = true;
+              }}
+            />
+          )}
         </span>
         <bdi>{t.symbol}</bdi>
         <small>{labels[t.kind] + t.source + contract}</small>
@@ -93,28 +111,34 @@ export function BalancePanel() {
 function Balances({ owner }) {
   const info = useStore(holdingsStore);
   const [search, setSearch] = useState('');
+  const [hideSmall, setHideSmall] = useState(false);
   const [choice, setChoice] = useState('wallet');
   const exchanges = info?.want === 'exchanges',
     scope = exchanges ? 'all' : choice;
   const query = search.trim().toLowerCase();
   const rows = info?.balances ?? [];
-  const shown = rows.filter(
+  const matches = rows.filter(
     (t) =>
       (scope === 'all' || t.kind === 'w') &&
       (!query || [t.symbol, t.source, t.address].some((s) => s?.toLowerCase().includes(query))),
   );
+  const shown = hideSmall
+    ? matches.filter((t) => t.kind === 'd' || t.usd == null || t.usd < 0 || t.usd >= 1)
+    : matches;
   const subtotal = shown.reduce((sum, t) => sum + (t.usd ?? 0), 0);
   const empty = !owner
     ? 'Connect a wallet to view your tokens.'
-    : !info || info.loading
+    : !info
       ? 'Checking token balances…'
-      : query
-        ? 'No matches. Try another symbol or network.'
-        : scope === 'wallet' && rows.length
-          ? 'No wallet tokens found. Select All holdings to see your other balances.'
-          : info.issues
-            ? 'No balances returned. Some sources were unavailable. Refresh to retry.'
-            : 'No balances found for this selection.';
+      : matches.length && !shown.length
+        ? 'All matching balances are under $1. Turn off the filter to see them.'
+        : query
+          ? 'No matches. Try another symbol or network.'
+          : scope === 'wallet' && rows.length
+            ? 'No wallet tokens found. Select All holdings to see your other balances.'
+            : info.issues
+              ? 'No balances returned. Some sources were unavailable. Refresh to retry.'
+              : 'No balances found for this selection.';
   const reset = () => {
     document.getElementById('hBalances').scrollTop = 0;
   };
@@ -153,6 +177,18 @@ function Balances({ owner }) {
             reset();
           }}
         />
+        <label className="pf-hide-small">
+          <input
+            id="hHideSmall"
+            type="checkbox"
+            checked={hideSmall}
+            onChange={(e) => {
+              setHideSmall(e.target.checked);
+              reset();
+            }}
+          />
+          Hide under $1
+        </label>
         <span id="hTokTotal" className="num">
           {shown.length
             ? shown.length + (shown.length === 1 ? ' balance' : ' balances') + ' · ' + usd.format(subtotal)
@@ -165,6 +201,18 @@ function Balances({ owner }) {
         <span>Value (USD)</span>
       </div>
       <ul id="hBalances" aria-label="Token balances">
+        {owner &&
+          !info &&
+          [0, 1, 2].map((i) => (
+            <li className="pf-line" aria-hidden="true" key={i}>
+              <span className="pf-asset">
+                {shimmer}
+                {shimmer}
+              </span>
+              <span className="pf-qty">{shimmer}</span>
+              <span className="pf-value">{shimmer}</span>
+            </li>
+          ))}
         {shown.map((t, i) => (
           <Balance token={t} key={[t.source, t.address, t.symbol, i].join('-')} />
         ))}

@@ -67,20 +67,13 @@ export default function Borrow({ view, refreshQuote }) {
               </div>
             </div>
             <div className="field">
-              <label>Network</label>
+              <label htmlFor="chainDD">Network</label>
               <select id="chain" hidden>
                 <option value="">All networks</option>
               </select>
-              <div className="dd" id="chainDD">
-                <button type="button" className="dd-btn" aria-haspopup="listbox" aria-expanded="false">
-                  <b id="chainLabel">All networks</b>
-                  <span className="num" id="chainMeta"></span>
-                  <svg width="12" height="8" viewBox="0 0 12 8" aria-hidden="true">
-                    <path d="M1 1.5l5 5 5-5" fill="none" stroke="currentColor" strokeWidth="1.6" />
-                  </svg>
-                </button>
-                <div className="dd-list" role="listbox" id="chainList" hidden></div>
-              </div>
+              <button type="button" className="sel network-select" id="chainDD">
+                All networks
+              </button>
             </div>
             <div className="field">
               <label htmlFor="collateral">

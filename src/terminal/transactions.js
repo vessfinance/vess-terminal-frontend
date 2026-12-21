@@ -45,8 +45,9 @@ async function openBatch(chainId, signer) {
       3500,
       'Wallet capabilities unavailable.',
     );
-    const c = caps?.[chain];
-    plan.atomic = ['supported', 'ready'].includes(c?.atomic?.status) || !!c?.atomicBatch?.supported;
+    const c = Object.entries(caps || {}).find(([id]) => Number(id) === plan.chain)?.[1];
+    const capability = c?.atomic || c?.atomicBatch || caps?.['0x0']?.atomic || caps?.['0x0']?.atomicBatch;
+    plan.atomic = ['supported', 'ready'].includes(capability?.status) || capability?.supported === true;
   } catch {
     /* Standard EIP-1193 wallets confirm individual calls. */
   }
@@ -70,6 +71,7 @@ async function flushBatch(what) {
         await checkWallet(plan);
         hash = await sendTx(step, s, tx, plan);
         confirmed.push(label);
+        if (confirmed.length === 1 && plan.verifyDeployment) await plan.verifyDeployment();
       } catch (error) {
         const recovery = confirmed.includes('Supply collateral')
           ? 'Collateral is supplied. Check My loans to withdraw it.'

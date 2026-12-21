@@ -1,3 +1,7 @@
+import { setPicker, networkChoice, tokenChoice } from './picker.js';
+import { quantity } from './format.js';
+import { walletBalances, holding, balanceKey, networkBalance } from './balances.js';
+import { Portfolio } from './portfolio.js';
 import { ethers } from 'ethers';
 import {
   isNative,
@@ -6,7 +10,6 @@ import {
   LIFI_INTEGRATOR,
   swChain,
   tokenBalance,
-  fmtAmt,
   loadTokens,
   PIN,
   sw,
@@ -15,7 +18,7 @@ import {
 import { OPTV } from './optvenues.js';
 import { validateMarket } from './safety.js';
 import { withRpc, reviewAction } from './runtime.js';
-import { POOL, FORK, ERC20, log, chainLabel, esc, money, levMarket } from './app.js';
+import { reviewBorrow, POOL, FORK, ERC20, log, chainLabel, esc, money, levMarket } from './app.js';
 import { walletProvider, signer, connect } from './wallet.js';
 import { terminalState } from './state.js';
 import { HL } from './hl.js';
@@ -153,6 +156,7 @@ const Funding = (() => {
       receiver,
       input,
       minimum: dest.min || '1',
+      borrow: dest.borrow,
       router: chainOf(source.chainId)?.diamondAddress,
       name: dest.name,
       kind: dest.kind,
@@ -429,57 +433,62 @@ function fundTokenChanged() {
   if (t)
     tokenBalance(t.chainId, t).then((balance) => {
       if (balance != null && t === fund.tokens[$('fundToken').value])
-        $('fundBalance').textContent = 'Balance ' + fmtAmt(balance);
+        $('fundBalance').textContent = 'Balance ' + quantity(balance);
     });
   $('fundUnit').textContent = t?.symbol || '';
   if (t) fundMessage(isNative(t) ? 'Leave enough native currency for gas.' : 'Source token · ' + t.address);
 }
-async function fundChainChanged(initial = '') {
+const fundVerified = (t) =>
+  isNative(t) ||
+  t.verificationStatus === 'verified' ||
+  [Funding.arb, Funding.mainnet].some((u) => u.chainId === t.chainId && Funding.matches(u.address, t.address));
+function fundScore(t) {
+  const row = holding(fund.balances, t);
+  return row && fundVerified(t) ? row.usd || 0 : -1;
+}
+async function fundTokens(chain, dest) {
+  const list = await loadTokens(chain);
+  const rank = (t) => (fundVerified(t) ? 0 : 100) + (PIN.includes(t.symbol) ? PIN.indexOf(t.symbol) : 90);
+  return list
+    .filter(
+      (t) =>
+        t.chainId === chain &&
+        ethers.isAddress(t.address) &&
+        Number.isInteger(t.decimals) &&
+        !(
+          dest.kind === 'wallet' &&
+          dest.token.chainId === chain &&
+          (Funding.matches(t.address, dest.token.address) ||
+            (isNative(t) && (isNative(dest.token) || dest.countsEth)))
+        ),
+    )
+    .sort((a, b) => fundScore(b) - fundScore(a) || rank(a) - rank(b));
+}
+async function fundChainChanged(initial = '', loaded) {
   fund.tokens = [];
   $('fundToken').disabled = $('fundAmt').disabled = true;
-  $('fundToken').replaceChildren();
+  $('fundToken').textContent = 'Choose token';
   $('fundAmt').value = '';
   fundTokenChanged();
   const seq = fund.seq,
     chain = Number($('fundChain').value);
   fundMessage('Loading tokens…');
   try {
-    const list = await loadTokens(chain);
+    const tokens = loaded || (await fundTokens(chain, fund.dest));
     if (seq !== fund.seq) return;
-    const rank = (t) =>
-      (t.verificationStatus === 'verified' || isNative(t) ? 0 : 100) +
-      (PIN.includes(t.symbol) ? PIN.indexOf(t.symbol) : 90);
-    fund.tokens = list
-      .filter((t) => t.chainId === chain && ethers.isAddress(t.address) && Number.isInteger(t.decimals))
-      .sort((a, b) => rank(a) - rank(b));
-    if (!fund.tokens.length) throw Error('No source tokens available on this network.');
-    $('fundToken').replaceChildren(
-      ...fund.tokens.map(
-        (t, i) =>
-          new Option(
-            t.symbol +
-              (isNative(t)
-                ? ' · native'
-                : ' · ' +
-                  t.address.slice(0, 6) +
-                  '…' +
-                  t.address.slice(-4) +
-                  (t.verificationStatus === 'verified' ? '' : ' · unverified')),
-            i,
-          ),
-      ),
+    if (!tokens.length) throw Error('No source tokens available on this network.');
+    fund.tokens = tokens;
+    const selected =
+      fundScore(tokens[0]) >= 0
+        ? tokens[0]
+        : tokens.find((t) => t.symbol === 'USDC' && fundVerified(t)) || tokens[0];
+    setPicker(
+      $('fundToken'),
+      fund.tokens.map((t, i) => tokenChoice(t, i, fundVerified(t))),
+      fund.tokens.indexOf(selected),
+      fund.balances,
     );
-    const usdc = fund.tokens.findIndex(
-      (t) =>
-        t.symbol === 'USDC' &&
-        (t.verificationStatus === 'verified' ||
-          Funding.matches(t.address, Funding.arb.address) ||
-          Funding.matches(t.address, '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48')),
-    );
-    if (usdc >= 0) {
-      $('fundToken').value = String(usdc);
-      $('fundAmt').value = initial;
-    }
+    if (selected.symbol === 'USDC' && fundVerified(selected)) $('fundAmt').value = initial;
     $('fundToken').disabled = $('fundAmt').disabled = false;
     fundTokenChanged();
   } catch (e) {
@@ -504,11 +513,20 @@ async function openFunding(dest, initial = '') {
   $('fundHash').textContent = '';
   $('fundDismiss').hidden = true;
   $('fundGo').hidden = false;
-  $('fundChain').replaceChildren();
-  $('fundToken').replaceChildren();
+  $('fundChain').textContent = 'Choose network';
+  $('fundToken').textContent = 'Choose token';
   $('fundAmt').value = $('fundUnit').textContent = $('fundBalance').textContent = '';
-  $('fundTarget').textContent =
-    dest.kind === 'hl'
+  $('fundTarget').textContent = dest.borrow
+    ? 'You need ' +
+      Funding.amount(dest.min, dest.token) +
+      ' more on ' +
+      chainLabel(dest.token.chainId) +
+      ' to borrow ' +
+      dest.borrow.amount +
+      ' ' +
+      dest.borrow.symbol +
+      '. Allow extra for network fees. Review the loan after delivery.'
+    : dest.kind === 'hl'
       ? 'Receive at least 5 USDC in your Hyperliquid perps account.'
       : dest.kind === 'derive'
         ? 'Receive at least 10 USDC at your registered Ethereum deposit address. Derive credits your account after settlement.'
@@ -520,16 +538,55 @@ async function openFunding(dest, initial = '') {
             chainLabel(dest.token.chainId) +
             '. Review and sign the position separately. You may need destination gas.';
   fundLock(true);
-  fundMessage('Loading networks…');
+  fundMessage('Checking wallet balances…');
+  const owner = terminalState.account;
   try {
     if (!sw.chains.length) sw.chains = supportedChains(await lifi('/chains', { chainTypes: 'EVM' }));
-    const current = Number(await walletProvider().request({ method: 'eth_chainId' }));
+    const current = Number(
+      await walletProvider()
+        .request({ method: 'eth_chainId' })
+        .catch(() => terminalState.walletChainId),
+    );
     if (seq !== fund.seq) return;
     const networks = sw.chains.filter((c) => c.chainType === 'EVM' && c.diamondAddress && c.id !== 1337);
     if (!networks.length) throw Error('No supported source networks found.');
-    $('fundChain').replaceChildren(...networks.map((c) => new Option(c.name, c.id)));
-    $('fundChain').value = String(networks.find((c) => c.id === current)?.id ?? networks[0].id);
-    fundLock(false);
+    const balances = await walletBalances(current);
+    if (seq !== fund.seq || terminalState.account !== owner) return;
+    fund.balances = balances;
+    const choices = networks.map(networkChoice);
+    const total = (c) => networkBalance([...balances.get(c.id).values()]).rank;
+    const funded = networks.filter((c) => balances.has(c.id)).sort((a, b) => total(b) - total(a));
+    const fallback = [current, dest.token.chainId, 1].find((id) => networks.some((c) => c.id === id));
+    setPicker($('fundChain'), choices, funded[0]?.id ?? fallback, balances);
+    $('fundChain').disabled = false;
+    fundMessage('Loading tokens…');
+    for (const c of funded) {
+      const tokens = await fundTokens(c.id, dest).catch(() => []);
+      if (seq !== fund.seq || terminalState.account !== owner) return;
+      // An index can lag a transfer. Skip a known empty balance before prefilling the form.
+      while (tokens.length && fundScore(tokens[0]) >= 0) {
+        const t = tokens[0];
+        const live = await Portfolio.timeout(tokenBalance(c.id, t, true), 2000).catch(() => null);
+        if (seq !== fund.seq || terminalState.account !== owner) return;
+        if (live != null && +live === 0) {
+          balances.get(c.id).delete(balanceKey(t));
+          tokens.push(tokens.shift());
+          continue;
+        }
+        if (live != null) {
+          const row = holding(balances, t);
+          balances.get(c.id).set(balanceKey(t), {
+            ...row,
+            amt: +live,
+            exact: live,
+            usd: row.usd == null ? null : row.usd * (+live / row.amt),
+          });
+        }
+        setPicker($('fundChain'), choices, c.id, balances);
+        return fundChainChanged(initial, tokens);
+      }
+    }
+    setPicker($('fundChain'), choices, fallback, balances);
     await fundChainChanged(initial);
   } catch (e) {
     if (seq === fund.seq) fundMessage(e.message, 'bad');
@@ -562,6 +619,11 @@ function showFundQuote(quote) {
 }
 
 async function fundAction() {
+  if (fund.job?.done && fund.job.borrow) {
+    if (Funding.matches(fund.job.owner, terminalState.account) && reviewBorrow(fund.job)) dismissFunding(fund.job);
+    else fundMessage('Loan unavailable. Check the wallet and current markets.', 'bad');
+    return;
+  }
   if (fund.job) return checkFunding(true);
   if (fund.sending || $('fundGo').disabled) return;
   const seq = fund.seq,
@@ -596,7 +658,7 @@ async function fundAction() {
   } finally {
     fund.sending = false;
     if (!Funding.matches(owner, terminalState.account)) restoreFunding();
-    if (!fund.job && seq === fund.seq && $('fundChain').options.length) fundLock(false);
+    if (!fund.job && seq === fund.seq && fund.tokens.length) fundLock(false);
   }
 }
 
@@ -609,6 +671,7 @@ function trackFundingTransaction(quote, tx) {
     owner: plan.owner,
     name: plan.name,
     kind: plan.kind,
+    borrow: plan.borrow,
     from: plan.source.chainId,
     receiver: plan.receiver,
     target: plan.target,
@@ -642,9 +705,10 @@ function saveFunding() {
   $('fundForm').hidden = true;
   $('fundTitle').textContent = j.name;
   $('fundHash').textContent = 'Source · ' + j.hash + (j.arrival ? '  Destination · ' + j.arrival.hash : '');
-  $('fundGo').hidden = !!(j.done || j.stopped);
+  const review = j.done && j.borrow && !j.stopped;
+  $('fundGo').hidden = !review && !!(j.done || j.stopped);
   $('fundGo').disabled = fund.checking;
-  $('fundGo').textContent = j.auth ? 'Sign to check Derive credit' : 'Check status';
+  $('fundGo').textContent = review ? 'Review loan' : j.auth ? 'Sign to check Derive credit' : 'Check status';
   $('fundDismiss').hidden = false;
   $('fundDismiss').textContent = j.done || j.stopped ? 'Dismiss' : 'Stop tracking';
   let amount = '';
@@ -767,6 +831,10 @@ $('fundDismiss').onclick = async () => {
       )))
   )
     return;
+  dismissFunding(j);
+};
+function dismissFunding(j) {
+  if (fund.job !== j) return;
   clearTimeout(fund.timer);
   try {
     localStorage.removeItem(fundKey(j.owner));
@@ -774,7 +842,7 @@ $('fundDismiss').onclick = async () => {
   fund.job = null;
   $('fundTrack').hidden = true;
   $('fundDialog').close();
-};
+}
 $('fundChain').onchange = () => fundChainChanged();
 $('fundToken').onchange = () => {
   $('fundAmt').value = '';

@@ -4,11 +4,11 @@ export default function Leverage({ view }) {
       <section className="hero" hidden={view !== 'lev'}>
         <div>
           <h1>
-            Multiply your ETH. <span className="fire">One confirmation.</span>
+            Adjust your <span className="fire">ETH exposure.</span>
           </h1>
           <p>
-            Pick a market and how much exposure you want. Vess loops borrow → swap → supply for you in a single
-            batch, and unwinds the same way whenever you want out.
+            Choose a market and leverage level. Review the collateral swap and repayment terms before reducing
+            leverage or closing a position.
           </p>
         </div>
         <dl className="stats">

@@ -208,4 +208,4 @@ function validateTenor(p, request, action, market) {
   check(main && operation);
 }
 
-export { validateMarket, validateKyber, validateTenor, validatePendle };
+export { requireTerms, validateMarket, validateKyber, validateTenor, validatePendle };

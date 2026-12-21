@@ -1,3 +1,5 @@
+import { networkBalance, holding, walletBalances } from './balances.js';
+import { quantity, balanceUsd } from './format.js';
 import { ethers } from 'ethers';
 import { venueFetch, timing, withRpc, measure, userError } from './runtime.js';
 import { LIFI_ROUTERS } from './contracts.js';
@@ -67,6 +69,13 @@ const supportedChains = (catalog) =>
     .map((c) => ({ ...c, diamondAddress: LIFI_ROUTERS[c.id] }))
     .sort((a, b) => a.name.localeCompare(b.name));
 const chainOf = (id) => sw.chains.find((c) => c.id === +id);
+// Portfolio discovery can return additional networks outside the transfer catalog.
+export function networkLogo(id) {
+  if (!Number.isSafeInteger(+id) || +id <= 0) return null;
+  return LIFI_ROUTERS[+id]
+    ? '/networks/' + +id + '.svg'
+    : 'https://raw.githubusercontent.com/SmolDapp/tokenAssets/main/chains/' + +id + '/logo-128.png';
+}
 const isNative = (t) => t && (t.address === ethers.ZeroAddress || /^0xe{40}$/i.test(t.address));
 const fmtAmt = (x) =>
   !isFinite(x)
@@ -80,11 +89,14 @@ const fmtAmt = (x) =>
           : x.toPrecision(4);
 // logo over a letter avatar: a missing or broken logo leaves the letter showing
 const trustedLogo = (src) =>
-  /^https:\/\/(raw\.githubusercontent\.com|assets\.coingecko\.com|coin-images\.coingecko\.com|li\.fi)\//i.test(
-    src,
-  );
+  typeof src === 'string' &&
+  (/^\/networks\/\d+\.svg$/.test(src) ||
+    /^\/coin-(eth|usdc|fluid)\.png$/.test(src) ||
+    /^https:\/\/(raw\.githubusercontent\.com|assets\.coingecko\.com|coin-images\.coingecko\.com|static\.debank\.com|li\.fi)\//i.test(
+      src,
+    ));
 const img = (src, cls, label = '') =>
-  `<span class="av ${cls || ''}" data-l="${esc((label || '?')[0].toUpperCase())}">${trustedLogo(src) ? `<img referrerpolicy="no-referrer" src="${esc(src)}" alt="" loading="lazy" data-token-logo>` : ''}</span>`;
+  `<span class="av ${cls || ''}" aria-hidden="true" data-l="${esc((label || '?')[0].toUpperCase())}">${trustedLogo(src) ? `<img referrerpolicy="no-referrer" src="${esc(src)}" alt="" loading="lazy" data-token-logo>` : ''}</span>`;
 const POPULAR = [
   1, 42161, 8453, 10, 137, 56, 43114, 324, 59144, 534352, 130, 146, 143, 999, 100, 5000, 81457, 34443,
 ];
@@ -98,6 +110,8 @@ function resetSwapWallet() {
   ++swSeq;
   Object.assign(sw, { track: null, bal: {}, quote: null, qKey: '', qErr: '', qBusy: false });
   $('swFromBal').textContent = $('swToBal').textContent = '';
+  $('swPick').hidden = true;
+  sw.balances = null;
   sw.needsQuote = sw.ready;
 }
 async function swInit() {
@@ -130,17 +144,17 @@ async function swInit() {
 async function balanceOf(side) {
   return tokenBalance(sw[side].chainId, sw[side].token);
 }
-async function tokenBalance(chainId, token) {
+async function tokenBalance(chainId, token, refresh = false) {
   if (!terminalState.account || !token) return null;
   const k = `${terminalState.account}:${chainId}:${token.address}`;
-  if (k in sw.bal) return sw.bal[k];
+  if (!refresh && k in sw.bal) return sw.bal[k];
   const owner = terminalState.account,
     cache = sw.bal;
   const read = async (p) => {
     const raw = isNative(token)
       ? await p.getBalance(owner)
       : await new ethers.Contract(token.address, ERC20, p).balanceOf(owner);
-    return +ethers.formatUnits(raw, token.decimals);
+    return ethers.formatUnits(raw, token.decimals);
   };
   const pending =
     FORK && chainId === 1 ? read(new ethers.BrowserProvider(walletProvider())) : withRpc(chainId, read);
@@ -214,8 +228,8 @@ async function swGo() {
     bal = await balanceOf('from');
   if (terminalState.busy || terminalState.batch || terminalState.account !== ownerAtClick || expected !== sw.quote)
     return;
-  if (bal != null && amt > bal + 1e-12)
-    return log(`You have ${fmtAmt(bal)} ${sw.from.token.symbol} on ${chainOf(sw.from.chainId).name}.`, 'bad');
+  if (bal != null && amt > +bal + 1e-12)
+    return log(`You have ${quantity(bal)} ${sw.from.token.symbol} on ${chainOf(sw.from.chainId).name}.`, 'bad');
   terminalState.busy = true;
   renderSwap();
   try {
@@ -307,7 +321,7 @@ const tokBtn = (side) => {
   const { chainId, token } = sw[side],
     c = chainOf(chainId);
   return token
-    ? `<span class="ti">${img(token.logoURI, 't', token.symbol)}${img(c?.logoURI, 'c', c?.name)}</span><span><b>${esc(token.symbol)}</b><small>on ${esc(c?.name || chainId)}</small></span><svg width="10" height="7" viewBox="0 0 12 8"><path d="M1 1.5l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>`
+    ? `<span class="ti">${img(token.logoURI, 't', token.symbol)}${img(networkLogo(chainId), 'c', c?.name)}</span><span><b>${esc(token.symbol)}</b><small>on ${esc(c?.name || chainId)}</small></span><svg width="10" height="7" viewBox="0 0 12 8"><path d="M1 1.5l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>`
     : '<span><b>Select</b></span>';
 };
 
@@ -400,13 +414,13 @@ async function renderSwap() {
 
   const owner = terminalState.account;
   const [fb, tb] = await Promise.all([balanceOf('from'), balanceOf('to')]);
-  if (owner !== terminalState.account) return;
-  $('swFromBal').textContent = fb != null ? `Balance ${fmtAmt(fb)}` : '';
-  $('swToBal').textContent = tb != null ? `Balance ${fmtAmt(tb)}` : '';
+  if (owner !== terminalState.account || f !== sw.from.token || t !== sw.to.token) return;
+  $('swFromBal').textContent = fb != null ? `Balance ${quantity(fb)}` : '';
+  $('swToBal').textContent = tb != null ? `Balance ${quantity(tb)}` : '';
   $('swMax').hidden = fb == null;
-  if (terminalState.account && fb != null && amt > fb + 1e-12 && !terminalState.busy) {
+  if (terminalState.account && fb != null && amt > +fb + 1e-12 && !terminalState.busy) {
     go.disabled = true;
-    go.textContent = `Not enough ${f.symbol} (you have ${fmtAmt(fb)})`;
+    go.textContent = `Not enough ${f.symbol} (you have ${quantity(fb)})`;
   }
 }
 
@@ -419,24 +433,31 @@ async function openPick(side) {
   $('swChainQ').value = '';
   $('swPickTitle').textContent = side === 'from' ? 'You send' : 'You receive';
   $('swPick').hidden = false;
-  renderPick();
+  const initial = renderPick();
   $('swTokQ').focus();
+  const revision = terminalState.walletRevision;
+  const [balances] = await Promise.all([walletBalances(), initial]);
+  if (revision !== terminalState.walletRevision || $('swPick').hidden) return;
+  sw.balances = balances;
+  renderPick();
 }
 async function renderPick() {
   const cq = $('swChainQ').value.trim().toLowerCase();
-  const cb = (c) =>
-    `<button type="button" class="sw-it ${c.id === sw.pickChain ? 'on' : ''}" data-chain="${c.id}">${img(c.logoURI, '', c.name)}<span><b>${esc(c.name)}</b></span></button>`;
-  const shown = sw.chains.filter((c) => !cq || c.name.toLowerCase().includes(cq)),
-    pop = POPULAR.map(chainOf).filter((c) => c && shown.includes(c));
-  $('swChains').innerHTML = cq
-    ? shown.map(cb).join('')
-    : '<div class="sw-grp">Popular</div>' +
-      pop.map(cb).join('') +
-      '<div class="sw-grp">All chains</div>' +
-      shown
-        .filter((c) => !pop.includes(c))
-        .map(cb)
-        .join('');
+  const shown = sw.chains.filter((c) => !cq || c.name.toLowerCase().includes(cq));
+  const info = new Map(shown.map((c) => [c.id, networkBalance([...(sw.balances?.get(c.id)?.values() || [])])]));
+  const funded = shown
+    .filter((c) => info.get(c.id).rank != null)
+    .sort((a, b) => info.get(b.id).rank - info.get(a.id).rank);
+  const rest = shown.filter((c) => !funded.includes(c));
+  const popular = POPULAR.map(chainOf).filter((c) => rest.includes(c));
+  const chains = cq ? [...funded, ...rest] : [...funded, ...popular, ...rest.filter((c) => !popular.includes(c))];
+  $('swChains').innerHTML =
+    chains
+      .map(
+        (c) =>
+          `<button type="button" class="sw-it ${c.id === sw.pickChain ? 'on' : ''}" data-chain="${c.id}" aria-pressed="${c.id === sw.pickChain}">${img(networkLogo(c.id), '', c.name)}<span><b>${esc(c.name)}</b>${info.get(c.id).hint ? '<small>' + esc(info.get(c.id).hint) + '</small>' : ''}</span></button>`,
+      )
+      .join('') || '<small>No networks found</small>';
   $('swToks').innerHTML = '<p class="muted" style="padding:8px">Loading tokens…</p>';
   const chain = sw.pickChain,
     list = await loadTokens(chain).catch(() => []);
@@ -457,7 +478,11 @@ async function renderPick() {
       const i = PIN.indexOf(t.symbol);
       return (isNative(t) ? -1 : i < 0 ? 99 : i) + (ok(t) ? 0 : 1000);
     };
-  toks = toks.sort((a, b) => rank(a) - rank(b)).slice(0, 150);
+  const value = (t) => {
+    const row = holding(sw.balances, t);
+    return row ? (row.usd ?? 0) : -1;
+  };
+  toks = toks.sort((a, b) => value(b) - value(a) || rank(a) - rank(b)).slice(0, 150);
   if (!toks.length && isAddr) {
     try {
       const t = await lifi('/token', { chain, token: q });
@@ -467,12 +492,14 @@ async function renderPick() {
       }
     } catch {}
   }
+  if (chain !== sw.pickChain || q !== $('swTokQ').value.trim()) return;
   $('swToks').innerHTML =
     toks
-      .map(
-        (t, i) =>
-          `<button type="button" class="sw-it tk" data-i="${list.indexOf(t)}">${img(t.logoURI, '', t.symbol)}<span><b>${esc(t.symbol)}${ok(t) ? '' : ' <em class="unv">unverified</em>'}</b><small>${esc(t.name)}</small></span><span class="num">${t.priceUSD && +t.priceUSD < 1e6 ? '$' + fmtAmt(+t.priceUSD) : ''}</span></button>`,
-      )
+      .map((t) => {
+        const row = holding(sw.balances, t);
+        const amount = row ? esc(quantity(row.exact)) + '<small>' + esc(balanceUsd(row.usd)) + '</small>' : '';
+        return `<button type="button" class="sw-it tk" data-i="${list.indexOf(t)}">${img(t.logoURI, '', t.symbol)}<span><b>${esc(t.symbol)}${ok(t) || isNative(t) ? '' : ' <em class="unv">unverified</em>'}</b><small>${esc(t.name)}${t.priceUSD && +t.priceUSD < 1e6 ? ' · $' + fmtAmt(+t.priceUSD) : ''}</small></span><span class="num">${amount}</span></button>`;
+      })
       .join('') || '<p class="muted" style="padding:8px">No token found. Paste its contract address.</p>';
 }
 function choose(token) {
@@ -559,5 +586,6 @@ export {
   sw,
   supportedChains,
   img,
+  trustedLogo,
   PREVIEW_FROM,
 };

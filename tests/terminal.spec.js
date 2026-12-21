@@ -1,3 +1,4 @@
+import { LIFI_ROUTERS } from '../src/terminal/contracts.js';
 import { test, expect } from 'playwright/test';
 import { AbiCoder, id, TypedDataEncoder } from 'ethers';
 import { readFileSync } from 'node:fs';
@@ -11,6 +12,7 @@ for (const row of market.rysk) row.expiry = expiry;
 const address = '0x' + '33'.repeat(20);
 const zero = '0x' + '00'.repeat(20);
 const chains = [
+  { id: 5042, name: 'Arc', mainnet: true },
   { id: 42161, name: 'Arbitrum', mainnet: true },
   { id: 8453, name: 'Base', mainnet: true },
   { id: 1, name: 'Ethereum', mainnet: true },
@@ -18,10 +20,16 @@ const chains = [
 const token = (id) => ({
   chainId: id,
   symbol: 'USDC',
+  verificationStatus: 'verified',
   name: 'USD Coin',
   priceUSD: '1',
   decimals: 6,
-  address: id === 42161 ? '0xaf88d065e77c8cc2239327c5edb3a432268e5831' : '0x' + '44'.repeat(20),
+  address:
+    id === 1
+      ? '0x' + 'ab'.repeat(20)
+      : id === 42161
+        ? '0xaf88d065e77c8cc2239327c5edb3a432268e5831'
+        : '0x' + '44'.repeat(20),
 });
 const eth = (id) => ({ chainId: id, symbol: 'ETH', name: 'Ether', priceUSD: '2000', decimals: 18, address: zero });
 
@@ -101,7 +109,7 @@ async function fixtures(page) {
       return send([]);
     }
     if (url.hostname === 'li.quest') {
-      if (path === '/v1/chains') return send({ chains });
+      if (path === '/v1/chains') return send({ chains: chains.map((c) => ({ ...c, chainType: 'EVM' })) });
       const id = Number(url.searchParams.get('chains'));
       if (path === '/v1/tokens') return send({ tokens: { [id]: [token(id), eth(id)] } });
       if (path === '/v1/quote')
@@ -115,9 +123,31 @@ async function fixtures(page) {
           estimate: { toAmount: '50000000000000000', toAmountMin: '49000000000000000' },
         });
     }
+    if (url.hostname === 'api.merkl.xyz')
+      return send([
+        {
+          chain: { id: 1, name: 'Ethereum' },
+          rewards: [
+            {
+              token: { address: '0x' + '77'.repeat(20), decimals: 6, symbol: 'MORPHO', price: 2 },
+              amount: '5000000',
+              claimed: '3000000',
+              pending: '1000000',
+            },
+          ],
+        },
+      ]);
     if (url.hostname === 'api.routescan.io')
       return send({
         items: [
+          {
+            chainId: '1',
+            tokenSymbol: 'SMALL',
+            tokenAddress: '0x' + 'aa'.repeat(20),
+            tokenDecimals: 6,
+            tokenQuantity: '500000',
+            tokenPrice: '1',
+          },
           {
             chainId: '1',
             tokenAddress: '0x' + 'ab'.repeat(20),
@@ -145,6 +175,8 @@ async function injectWallets(page) {
         if (method === 'wallet_switchEthereumChain' && window.yieldCalls) return null;
         if (method === 'personal_sign' && window.mockQuote) return '0x' + '00'.repeat(65);
         window.requests.push([name, method]);
+        const reply = window.borrowRpc?.(method, params);
+        if (reply !== undefined) return reply;
         if (method === 'eth_accounts') return digits.map((n) => '0x' + n.repeat(40));
         if (method === 'eth_chainId') return '0x1';
         if (method === 'eth_call') return '0x' + '00'.repeat(32);
@@ -205,6 +237,41 @@ test('Home and all five credit routes render data and keep the ticket amount', a
   await page.locator('#creditNav [href="#lend"]').click();
   await expect(page.locator('#lendAmt')).toHaveValue('250');
 });
+test('wallet dialog shows a compact provider list and no reconnect controls', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.addEventListener('eip6963:requestProvider', () => {
+      for (const name of ['Phantom', 'Bitget Wallet', 'OKX Wallet', 'MetaMask']) {
+        const provider = { request: async () => ['0x' + '22'.repeat(20)] };
+        window.dispatchEvent(
+          new CustomEvent('eip6963:announceProvider', {
+            detail: { provider, info: { name, uuid: name } },
+          }),
+        );
+      }
+    });
+  });
+  await page.setViewportSize({ width: 360, height: 690 });
+  await page.goto('/#lend');
+  await page.locator('#connect').click();
+  const dialog = page.getByRole('dialog', { name: 'Connect wallet' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('input')).toHaveCount(0);
+  await expect(dialog.locator('#walletHint')).toBeHidden();
+  await expect(dialog.locator('#walletChoices button')).toHaveText([
+    'Phantom',
+    'Bitget Wallet',
+    'OKX Wallet',
+    'MetaMask',
+  ]);
+  await expect
+    .poll(() => dialog.locator('img').evaluateAll((images) => images.filter((img) => img.naturalWidth > 0).length))
+    .toBe(4);
+  await dialog.getByRole('button', { name: 'Phantom' }).click();
+  await page.getByRole('button', { name: 'Back to wallets' }).click();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await expect(dialog).toBeHidden();
+});
+
 test('select wallet and account, show holdings, reload quietly, then explicitly disconnect', async ({ page }) => {
   await injectWallets(page);
   await page.goto('/#portfolio');
@@ -218,6 +285,8 @@ test('select wallet and account, show holdings, reload quietly, then explicitly 
   await page.locator('[data-scope="all"]').click();
   await page.locator('#hSearch').fill('derive');
   await expect(page.locator('#hBalances')).toContainText('55');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('vess-wallet')).owner)).toBe(address);
+  await page.evaluate(() => sessionStorage.clear());
   await page.reload();
   await expect(page.locator('#connect')).toHaveAttribute('title', address);
   const calls = await page.evaluate(() => window.requests);
@@ -226,6 +295,7 @@ test('select wallet and account, show holdings, reload quietly, then explicitly 
     true,
   );
   await page.locator('#disconnect').click();
+  expect(await page.evaluate(() => localStorage.getItem('vess-wallet'))).toBeNull();
   await page.reload();
   await page.locator('#connect').click();
   await expect(page.locator('#walletChoices button')).toHaveText(['First', 'Second']);
@@ -253,13 +323,26 @@ test('Perps, chart, sidebar, Hyperliquid funding and withdrawal', async ({ page 
   await page.locator('#fundClose').click();
   await page.locator('#hlWithdraw').click();
   await expect(page.locator('#wdDialog')).toBeVisible();
+  await page.locator('#wdChain').click();
+  await expect(page.locator('#wdChainMenu button').first()).toContainText('$99.50');
+  await page.locator('#wdChainMenu button').first().click();
+  await page.locator('#wdToken').click();
+  await expect(page.locator('#wdTokenMenu button').first()).toContainText('99');
+  await page.keyboard.press('Escape');
   await page.locator('#wdClose').click();
   expect((await page.evaluate(() => window.requests)).every(([, method]) => !/sign|send/i.test(method))).toBe(
     true,
   );
 });
 test('Derive ladder, covered calls and cash-secured puts', async ({ page }) => {
+  await injectWallets(page);
   await page.goto('/#options');
+  await connect(page);
+  await page.locator('#deriveWithdraw').click();
+  await page.locator('#wdSub').click();
+  await expect(page.locator('#wdSubMenu button').first()).toContainText('55 USDC');
+  await page.keyboard.press('Escape');
+  await page.locator('#wdClose').click();
   await expect(page.locator('#opUnders')).toContainText('ETH');
   await expect(page.locator('#opChain')).not.toBeEmpty();
   for (const [strategy, heading] of [
@@ -269,6 +352,14 @@ test('Derive ladder, covered calls and cash-secured puts', async ({ page }) => {
     await page.locator('#opNav a[href="#options/' + strategy + '"]').click();
     await expect(page.locator('#ryskTitle')).toHaveText(heading);
     await expect(page.locator('#ryskStrikes button').first()).toBeVisible();
+    await page.locator('#ryskNetwork').click();
+    const network = page.locator('#ryskNetworkMenu button').first();
+    if (strategy === 'calls') await expect(network).toContainText('$99.50');
+    else {
+      await expect(network).toContainText('HyperEVM');
+      await expect(network).not.toContainText('$99.50');
+    }
+    await page.keyboard.press('Escape');
   }
 });
 test('mobile drawer and swap route preview', async ({ page }) => {
@@ -286,12 +377,20 @@ test('mobile drawer and swap route preview', async ({ page }) => {
 test('borrowing over the limit disables submission and a deposit offers wallet selection', async ({ page }) => {
   await injectWallets(page);
   await page.goto('/#borrow');
+  await expect(page.locator('#rows tr').first().getByRole('button')).toHaveCount(1);
+  await expect(page.locator('#best')).not.toContainText('Fund collateral');
   await page.locator('#collateral').fill('0.00001');
   await expect(page.locator('#rows tr').first().getByRole('button', { name: 'Borrow' })).toBeDisabled();
   await expect(page.locator('#collateral')).toHaveValue('0.00001');
   await expect(page.locator('#best button.cta')).toBeDisabled();
   await page.locator('#creditNav [href="#lend"]').click();
-  await page.locator('#lendRows tr').first().getByRole('button', { name: 'Deposit' }).click();
+  const marketRow = page.locator('#lendRows tr').nth(1);
+  await expect(marketRow.getByRole('button')).toHaveCount(1);
+  await marketRow.locator('.proto').click();
+  await expect(page.locator('#lendBest')).toContainText('Felix USDC');
+  await expect(marketRow.locator('button')).toHaveText('Selected');
+  await expect(page.locator('#walletDialog')).toBeHidden();
+  await page.locator('#lendBest .cta').click();
   await expect(page.locator('#walletChoices button')).toHaveCount(2);
   await page.locator('#walletCancel').click();
   expect(await page.evaluate(() => window.requests)).toHaveLength(0);
@@ -681,4 +780,352 @@ test('main sections fit phones, tablets and desktop widths with the sidebar expa
       expect(overflow, hash + ' at ' + width).toEqual([]);
     }
   }
+});
+
+test('Merkl shows token, eligibility and claim link separately from market selection', async ({ page }) => {
+  const merkl = { tokens: ['MORPHO'], apr: 0.03, endsAt: expiry, description: 'Eligible depositors only.' };
+  await page.route('**/api/rates', (route) =>
+    route.fulfill({
+      json: {
+        ...market.rates,
+        updatedAt: Date.now(),
+        lend: market.rates.lend.map((r, i) => (i === 1 ? { ...r, side: 'lend', merkl } : r)),
+      },
+    }),
+  );
+  await injectWallets(page);
+  await page.goto('/#lend');
+  const row = page.locator('#lendRows tr').nth(1);
+  await expect(page.locator('#lendMerkl')).toHaveText('Merkl rewards · 1');
+  await page.locator('#lendMerkl').click();
+  await expect(page.locator('#lendRows tr')).toHaveCount(1);
+  await expect(page.locator('#lendBest')).toContainText('Felix USDC');
+  await page.locator('#lendMerkl').click();
+  await row.locator('summary').click();
+  await expect(row).toContainText('Eligible depositors only.');
+  await expect(page.locator('#lendBest')).toContainText('Gauntlet USDC');
+  await row.locator('button').click();
+  await expect(page.locator('#lendBest .merkl-rate')).toContainText('3.00% APR in MORPHO');
+  await page.locator('#lendAmt').fill('123');
+  await expect(page.locator('#lendBest')).toContainText('Felix USDC');
+  await page.goto('/#portfolio');
+  await connect(page);
+  await expect(page.locator('#hRewards')).toContainText('MORPHO');
+  await expect(page.locator('#hRewards a')).toHaveAttribute('href', 'https://app.merkl.xyz/users/' + address);
+  await expect(page.locator('#hRewards a')).toContainText('Claim on Merkl');
+  await expect(page.locator('#hRewards tbody tr').last().locator('td.num')).toHaveText(['2', '1', '6']);
+});
+test('waits for balances, hides dust without changing net worth and selects a funded source', async ({ page }) => {
+  let finish;
+  const response = new Promise((resolve) => {
+    finish = resolve;
+  });
+  await page.route('**/api/portfolio/tokens', async (route) => {
+    await response;
+    await route.fulfill({ json: { 1: [{ ...token(1), logoURI: 'https://assets.coingecko.com/fixture.png' }] } });
+  });
+  await injectWallets(page);
+  await page.goto('/#portfolio');
+  await connect(page);
+  await expect(page.locator('#hPortfolio .pf-shimmer').first()).toBeVisible();
+  await expect(page.locator('#hPortfolio')).not.toContainText('$');
+  finish();
+  await expect(page.locator('#hBalances')).toContainText('SMALL');
+  const net = await page.locator('#hPortfolio .pf-net').innerText();
+  await page.locator('#hHideSmall').check();
+  await expect(page.locator('#hBalances')).not.toContainText('SMALL');
+  await expect(page.locator('#hPortfolio .pf-net')).toHaveText(net);
+  await page.locator('#hChain').click();
+  const network = page.locator('#hChainMenu button').first();
+  await expect(network).toContainText('Ethereum');
+  await expect(page.locator('#hChainMenu [data-value="5042"] img')).toHaveAttribute('src', '/networks/5042.svg');
+  await expect(network).toContainText('$99.50');
+  await expect(network).toContainText('99 USDC');
+  await expect(page.locator('#hChainMenu')).not.toContainText('Holdings');
+  await page.locator('#hChainMenu input').fill('ethereum');
+  await page.locator('#hChainMenu input').press('Enter');
+  await expect(page.locator('#hChain')).toHaveText('Ethereum');
+  await page.goto('/#lend');
+  await page.locator('#lendBest .fund-link').click();
+  await expect(page.locator('#fundChain')).toHaveText('Ethereum');
+  await expect(page.locator('#fundToken')).toContainText('USDC');
+  await page.locator('#fundToken').click();
+  await expect(page.locator('#fundTokenMenu button').first()).toContainText('$99.00');
+  await page.locator('#fundTokenMenu input').fill(token(1).address);
+  await expect(page.locator('#fundTokenMenu button')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#fundDialog')).toBeVisible();
+  await page.locator('#fundChain').click();
+  await expect(page.locator('#fundChainMenu button').first()).toContainText('$99.50');
+  await page.locator('#fundChainMenu input').fill('Arbitrum');
+  await page.locator('#fundChainMenu button').click();
+  await expect(page.locator('#fundChain')).toHaveText('Arbitrum');
+  await expect(page.locator('#fundChain img')).toHaveAttribute('src', '/networks/42161.svg');
+  await expect(page.locator('#fundToken')).toContainText('0xaf88');
+});
+
+test('Credit and Swap show funded networks first and preserve exact wallet units', async ({ page }) => {
+  await injectWallets(page);
+  await page.route('https://api.routescan.io/**', (route) =>
+    route.fulfill({
+      json: {
+        items: [
+          {
+            chainId: '1',
+            tokenAddress: zero,
+            tokenDecimals: 18,
+            tokenSymbol: 'ETH',
+            tokenQuantity: '1234567890123456789',
+            tokenPrice: '2000',
+          },
+          {
+            chainId: '42161',
+            tokenAddress: token(42161).address,
+            tokenDecimals: 6,
+            tokenSymbol: 'USDC',
+            tokenQuantity: '1000001',
+            tokenPrice: '1',
+          },
+          {
+            chainId: '8453',
+            tokenAddress: token(8453).address,
+            tokenDecimals: 6,
+            tokenSymbol: 'USDC',
+            tokenQuantity: '1',
+          },
+        ],
+      },
+    }),
+  );
+  await page.goto('/#lend');
+  await connect(page);
+  await page.locator('#lendDD').click();
+  const first = page.locator('#lendDDMenu button').first();
+  await expect(first).toContainText('1.234567890123456789 ETH');
+  await expect(first).toContainText('$2,469.14');
+  await first.click();
+  await expect(page.locator('#lendDD')).toContainText('Ethereum');
+  await page.locator('#lendDD').click();
+  await expect(page.locator('#lendDDMenu button').first()).toContainText('$2,469.14');
+  await page.keyboard.press('Escape');
+  await page.goto('/#borrow');
+  await page.locator('#chainDD').click();
+  await page.locator('#chainDDMenu input').fill('celo');
+  await page.locator('#chainDDMenu input').press('Enter');
+  await expect(page.locator('#chainDD')).toContainText('Celo');
+  await page.goto('/#swap');
+  await page.locator('#swFromTok').click();
+  const nets = page.locator('#swChains button');
+  await expect(nets.first()).toContainText('Ethereum');
+  await expect(nets.nth(1)).toContainText('$1.00');
+  await expect(nets.nth(2)).toContainText('Unpriced');
+  await nets.first().click();
+  await expect(page.locator('#swToks button').first()).toContainText('1.234567890123456789');
+  await expect(page.locator('#swToks button').nth(1)).not.toContainText('1.000001');
+  await page.locator('#swPickClose').click();
+  await page.goto('/#home');
+  await expect(page.locator('#hBalances')).toContainText('1.234567890123456789');
+  await page.setViewportSize({ width: 360, height: 720 });
+  await page.locator('#hChain').click();
+  await expect(page.locator('#hChainMenu')).toBeInViewport({ ratio: 1 });
+  expect(await page.locator('#hChainMenu').evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1);
+});
+
+test('every supported network has a local, decodable logo without provider metadata', async ({ page }) => {
+  const networks = Object.keys(LIFI_ROUTERS).map((id) => ({
+    id: Number(id),
+    name: 'Network ' + id,
+    mainnet: true,
+  }));
+  await page.route('https://li.quest/v1/chains**', (route) => route.fulfill({ json: { chains: networks } }));
+  await page.goto('/#swap');
+  await page.locator('#swFromTok').click();
+  await expect(page.locator('#swFromTok .c img')).toHaveAttribute('src', '/networks/42161.svg');
+  const icons = page.locator('#swChains [data-chain] img');
+  await expect(icons).toHaveCount(networks.length);
+  const failed = await icons.evaluateAll(async (images) => {
+    const invalid = [];
+    for (const image of images) image.loading = 'eager';
+    await Promise.all(
+      images.map(async (image) => {
+        const id = image.closest('[data-chain]').dataset.chain;
+        await image.decode().catch(() => {});
+        if (image.getAttribute('src') !== '/networks/' + id + '.svg' || !image.naturalWidth) invalid.push(id);
+      }),
+    );
+    return invalid;
+  });
+  expect(failed).toEqual([]);
+});
+
+async function borrowFixture(page) {
+  await injectWallets(page);
+  const [aave, fluid] = market.rates.rates;
+  const rates = [
+    {
+      ...aave,
+      chainId: 1,
+      chain: 'Ethereum',
+      asset: token(1),
+      market: 'Aave Ethereum',
+      tx: { kind: 'aave', pool: '0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2' },
+      collateral: { ...aave.collateral, address: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2' },
+    },
+    {
+      ...fluid,
+      chainId: 1,
+      chain: 'Ethereum',
+      asset: token(1),
+      collateral: { ...eth(1), address: '0x' + 'ee'.repeat(20) },
+    },
+  ];
+  await page.route('**/api/rates', (route) => route.fulfill({ json: { ...market.rates, rates } }));
+  await page.goto('/#borrow');
+  await connect(page);
+  await page.locator('#collateral').fill('1');
+  await page.evaluate(() => {
+    window.borrowRpc = (method, params) => {
+      if (method === 'eth_call' && params[0].data.startsWith('0x70a08231'))
+        return '0x' + 250000000000000000n.toString(16).padStart(64, '0');
+      if (method === 'eth_getBalance') return '0x' + 500000000000000000n.toString(16);
+      if (method === 'wallet_switchEthereumChain') return null;
+    };
+  });
+}
+test('Borrow checks ETH plus WETH before asking the wallet for any approvals', async ({ page }) => {
+  await borrowFixture(page);
+  await page.locator('#best .cta').click();
+  await expect(page.locator('#fundTarget')).toContainText('0.25 WETH more on Ethereum');
+  expect(await page.evaluate(() => window.requests.some(([, m]) => /switch|sign|send|Capabilities/.test(m)))).toBe(
+    false,
+  );
+  await page.locator('#fundClose').click();
+  await page.locator('#collateral').fill('0.7');
+  await page.evaluate(() => {
+    const read = window.borrowRpc;
+    window.borrowRpc = (method, params) => {
+      if (method === 'wallet_getCapabilities') return { '0x1': { atomic: { status: 'supported' } } };
+      if (method === 'wallet_sendCalls') {
+        window.calls = params[0].calls;
+        throw Error('Simulated cancellation');
+      }
+      return read(method, params);
+    };
+  });
+  await page.locator('#best .cta').click();
+  await expect.poll(() => page.evaluate(() => window.calls?.length)).toBe(4);
+  expect(await page.evaluate(() => BigInt(window.calls[0].value).toString())).toBe('450000000000000000');
+  await expect(page.locator('#fundDialog')).toBeHidden();
+});
+test('A collateral transfer returns to the exact Borrow market for review without opening a loan', async ({
+  page,
+}) => {
+  await borrowFixture(page);
+  const hash = '0x' + '12'.repeat(32),
+    router = LIFI_ROUTERS[1],
+    floor = '500000000000000000';
+  await page.route('https://li.quest/v1/quote**', (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const input = query.get('fromAmount');
+    return route.fulfill({
+      json: {
+        action: {
+          fromChainId: 1,
+          toChainId: 1,
+          fromAddress: address,
+          toAddress: address,
+          fromToken: token(1),
+          toToken: eth(1),
+          fromAmount: input,
+          slippage: 0.005,
+        },
+        estimate: { approvalAddress: router, toAmount: floor, toAmountMin: input === '1000000' ? '1' : floor },
+        transactionRequest: { from: address, to: router, chainId: 1, data: '0x12345678', value: '0' },
+        tool: 'fixture',
+      },
+    });
+  });
+  await page.route('https://li.quest/v1/status**', (route) =>
+    route.fulfill({
+      json: {
+        status: 'DONE',
+        substatus: 'COMPLETED',
+        fromAddress: address,
+        toAddress: address,
+        sending: { chainId: 1, txHash: hash },
+        receiving: { chainId: 1, txHash: hash, token: eth(1), amount: floor },
+      },
+    }),
+  );
+  await page.evaluate(
+    ({ address, hash, router }) => {
+      const read = window.borrowRpc;
+      window.borrowRpc = (method, params) => {
+        if (method === 'eth_call') {
+          const sig = params[0].data.slice(0, 10);
+          if (sig === '0x313ce567') return '0x' + '6'.padStart(64, '0');
+          if (sig === '0xdd62ed3e') return '0x' + 'ff'.repeat(32);
+        }
+        if (method === 'eth_estimateGas') return '0x10000';
+        if (method === 'eth_blockNumber') return '0x2';
+        if (method === 'eth_sendTransaction') return hash;
+        if (method === 'eth_getTransactionByHash')
+          return {
+            hash,
+            from: address,
+            to: router,
+            nonce: '0x1',
+            gas: '0x20000',
+            gasPrice: '0x1',
+            value: '0x0',
+            input: '0x12345678',
+            v: '0x25',
+            r: '0x1',
+            s: '0x2',
+            chainId: '0x1',
+          };
+        return read(method, params);
+      };
+    },
+    { address, hash, router },
+  );
+  await page.locator('#rows tr').nth(1).getByRole('button', { name: 'Borrow' }).click();
+  await expect(page.locator('#fundTarget')).toContainText('0.5 ETH more on Ethereum');
+  await page.locator('#fundAmt').fill('1');
+  await page.locator('#fundGo').click();
+  await expect(page.locator('#fundStatus')).toContainText('At least 0.5 ETH');
+  await page.locator('#fundAmt').fill('90');
+  await page.locator('#fundGo').click();
+  await expect(page.locator('#fundGo')).toContainText('Confirm 90 USDC');
+  await page.locator('#fundGo').click();
+  await expect(page.locator('#fundGo')).toHaveText('Review loan');
+  await page.reload();
+  await expect(page.locator('#rows tr')).toHaveCount(2);
+  await page.locator('#fundTrack').click();
+  await page.locator('#fundGo').click();
+  await expect(page.locator('#fundDialog')).toBeHidden();
+  await expect(page.locator('#best .cta')).toHaveText('Borrow 500 USDC on Fluid');
+  await expect(page.locator('#collateral')).toHaveValue('1');
+  expect(await page.evaluate(() => window.requests.some(([, m]) => /sign|send|Capabilities/.test(m)))).toBe(false);
+});
+
+test('Borrow checks collateral on the market network before switching the wallet', async ({ page }) => {
+  await injectWallets(page);
+  await page.route('https://forno.celo.org/**', (route) => {
+    const body = route.request().postDataJSON();
+    const reply = ({ id, method }) => ({
+      id,
+      jsonrpc: '2.0',
+      result: method === 'eth_chainId' ? '0xa4ec' : '0x' + 400000000000000000n.toString(16).padStart(64, '0'),
+    });
+    return route.fulfill({ json: Array.isArray(body) ? body.map(reply) : reply(body) });
+  });
+  await page.goto('/#borrow');
+  await connect(page);
+  await page.locator('#collateral').fill('1');
+  await page.locator('#rows tr').first().getByRole('button', { name: 'Borrow' }).click();
+  await expect(page.locator('#fundTarget')).toContainText('0.6 WETH more on Celo to borrow 500 USDC');
+  expect(await page.evaluate(() => window.requests.some(([, m]) => /switch|sign|send|Capabilities/.test(m)))).toBe(
+    false,
+  );
 });

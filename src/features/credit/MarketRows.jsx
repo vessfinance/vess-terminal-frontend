@@ -22,20 +22,34 @@ export default function MarketRows({ mode }) {
   const lend = mode === 'lend',
     store = lend ? lendStore : borrowStore;
   const snapshot = useSyncExternalStore(store.subscribe, store.get);
-  const { list = [], amount, risks, busy, execute, fund } = snapshot || {};
+  const { list = [], amount, risks, busy, execute, selected, select, merklRate } = snapshot || {};
   return (
     <tbody id={lend ? 'lendRows' : 'rows'}>
       {snapshot && !list.length && (
         <tr>
           <td colSpan={lend ? 7 : 8} className="empty">
-            No market {lend ? 'takes' : 'can lend'} this amount. Try a smaller amount or another network.
+            {snapshot.empty || (
+              <>No market {lend ? 'takes' : 'can lend'} this amount. Try a smaller amount or another network.</>
+            )}
           </td>
         </tr>
       )}
       {list.map((market, i) => {
+        const active = market === selected;
+        const incentive = merklRate(market);
         const over = risks?.[i]?.level === 'over';
         return (
-          <tr key={[market.chainId, market.market, market.asset.address, i].join('-')} className={!i ? 'top' : ''}>
+          <tr
+            key={[market.chainId, market.market, market.asset.address, i].join('-')}
+            className={active ? 'top' : ''}
+            onClick={
+              lend
+                ? (e) => {
+                    if (!e.target.closest('details')) select(market);
+                  }
+                : undefined
+            }
+          >
             <td className="proto">
               <b>
                 {market.protocol}
@@ -50,6 +64,7 @@ export default function MarketRows({ mode }) {
             <td className="hide-sm">{market.chain}</td>
             <td className="r num">
               <b>{pct(market.apy)}</b>
+              {incentive && <div dangerouslySetInnerHTML={{ __html: incentive }} />}
             </td>
             <td className="r num hide-sm hide-md">{amount > 0 ? money(amount * market.apy) : '—'}</td>
             <td className="r num hide-sm">{lend ? fmtUsd(market.tvlUsd) : pct(market.ltv)}</td>
@@ -65,12 +80,13 @@ export default function MarketRows({ mode }) {
                 type="button"
                 disabled={busy || over}
                 title={over ? "Over this market's limit with your collateral" : undefined}
-                onClick={() => execute(market)}
+                aria-pressed={lend ? active : undefined}
+                aria-label={
+                  lend ? 'Select ' + market.protocol + ' ' + market.market + ' on ' + market.chain : undefined
+                }
+                onClick={lend ? undefined : () => execute(market)}
               >
-                {lend ? 'Deposit' : 'Borrow'}
-              </button>{' '}
-              <button type="button" className="link" onClick={() => fund(market)}>
-                Fund
+                {lend ? (active ? 'Selected' : 'Select') : 'Borrow'}
               </button>
             </td>
           </tr>

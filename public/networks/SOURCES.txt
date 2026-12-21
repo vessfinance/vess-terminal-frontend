@@ -1,0 +1,62 @@
+Network icons from LI.FI types, distributed under the included Apache 2.0 license.
+https://github.com/lifinance/types/tree/main/src/assets/icons/chains
+
+Vess uses chain IDs as filenames. The original filenames are listed below.
+
+1.svg  ethereum.svg
+10.svg  optimism.svg
+14.svg  flare.svg
+25.svg  cronos.svg
+30.svg  rootstock.svg
+40.svg  telo.svg
+50.svg  xdc.svg
+56.svg  bsc.svg
+88.svg  viction.svg
+100.svg  gnosis.svg
+122.svg  fuse.svg
+130.svg  unichain.svg
+137.svg  polygon.svg
+143.svg  monad.svg
+146.svg  sonic.svg
+196.svg  xlayer.svg
+252.svg  fraxtal.svg
+324.svg  zksync.svg
+480.svg  world.svg
+747.svg  flow.svg
+988.svg  stable.svg
+999.svg  hyperevm.svg
+1088.svg  metis.svg
+1329.svg  sei.svg
+1480.svg  vana.svg
+1672.svg  pharos.svg
+1776.svg  injective.svg
+1868.svg  soneium.svg
+2020.svg  ronin.svg
+2741.svg  abstract.svg
+2818.svg  morph.svg
+4217.svg  tempo.svg
+4326.svg  megaeth.svg
+4663.svg  robinhood.svg
+5000.svg  mantle.svg
+5031.svg  somnia.svg
+5042.svg  arc.svg
+8217.svg  kaia.svg
+8453.svg  base.svg
+9745.svg  plasma.svg
+13371.svg  imx.svg
+16661.svg  0g.svg
+33139.svg  apechain.svg
+34443.svg  mode.svg
+42161.svg  arbitrum.svg
+42170.svg  arbitrum-nova.svg
+42220.svg  celo.svg
+42793.svg  etherlink.svg
+43111.svg  hemi.svg
+43114.svg  avalanche.svg
+57073.svg  ink.svg
+59144.svg  linea.svg
+80094.svg  bera.svg
+98866.svg  plume.svg
+99901.svg  elysium.svg
+534352.svg  scroll.svg
+747474.svg  katana.svg

@@ -1,3 +1,4 @@
+import { setPicker } from './picker.js';
 import { ethers } from 'ethers';
 import { data, pct, esc, gauge, money, levelOf, same, switchChain, log, sendTx } from './app.js';
 import { lifi, fmtAmt } from './swap.js';
@@ -187,10 +188,11 @@ async function renderFixed() {
   if (borrow) {
     const sel = $('fxColTok'),
       cur = sel.value;
-    sel.innerHTML = r.collaterals
-      .map((x) => `<option value="${esc(x.address)}">${esc(x.symbol)}</option>`)
-      .join('');
-    sel.value = r.collaterals.some((x) => x.address === cur) ? cur : r.collaterals[0]?.address;
+    setPicker(
+      sel,
+      r.collaterals.map((x) => ({ value: x.address, label: x.symbol, token: { ...x, chainId: r.chainId } })),
+      cur,
+    );
     c = r.collaterals.find((x) => x.address === sel.value);
     const [pc, pl] = await Promise.all([fxPrice(r.chainId, c), fxPrice(r.chainId, r.asset)]);
     if (seq !== fx.rseq) return;

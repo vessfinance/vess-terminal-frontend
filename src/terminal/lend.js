@@ -1,8 +1,11 @@
+import { setPicker } from './picker.js';
+import { merklRate, hasMerkl } from './merkl.js';
 import { lendStore } from './stores.js';
 import { ethers } from 'ethers';
 import { terminalState } from './state.js';
 import {
   isUsdt,
+  mkey,
   data,
   pct,
   esc,
@@ -57,43 +60,69 @@ const units = (v, d, max = 2) =>
 function renderLend() {
   if (document.body.dataset.view !== 'lend') return;
   const all = data.lend || [],
-    list = lendList(),
-    best = list[0],
+    matches = lendList(),
+    incentives = matches.filter(hasMerkl),
+    list = terminalState.merklOnly ? incentives : matches,
+    selected = terminalState.lendKey ? list.find((r) => mkey(r) === terminalState.lendKey) : list[0],
     amt = +$('lendAmt').value || 0,
     sym = terminalState.lendWant;
   $('lendStatRate').textContent = list.length ? pct(list[0].apy) : '—';
   $('lendStatMkts').textContent = all.length || '—';
   $('lendStatNets').textContent = new Set(all.map((r) => r.chainId)).size || '—';
 
-  $('lendBest').innerHTML = best
-    ? `
-    <div class="q-top"><span>Best for ${esc(amt.toLocaleString())} ${esc(sym)}</span><span>best of ${list.length}</span></div>
-    <div class="q-main"><div class="q-apy num fire">${pct(best.apy)}</div>
-      <div class="q-who"><b>${esc(best.protocol)}</b><span>${esc(best.market)} · ${esc(best.chain)}</span></div></div>
+  const filter = $('lendMerkl');
+  filter.hidden = FORK;
+  filter.disabled = terminalState.busy;
+  filter.setAttribute('aria-pressed', String(terminalState.merklOnly));
+  filter.textContent = 'Merkl rewards · ' + incentives.length;
+  const empty =
+    terminalState.merklOnly && !incentives.length
+      ? 'No matching Merkl campaigns. Change the filters or turn off Merkl rewards.'
+      : '';
+  $('lendBest').innerHTML = empty
+    ? '<p class="empty">' + empty + '</p>'
+    : selected
+      ? `
+    <div class="q-top"><span>${terminalState.lendKey ? 'Selected market' : 'Best rate'}</span><span>${esc(amt.toLocaleString())} ${esc(selected.asset.symbol)}</span></div>
+    <div class="q-main"><div class="q-apy num fire">${pct(selected.apy)}</div>
+      <div class="q-who"><b>${esc(selected.protocol)}</b><span>${esc(selected.market)} · ${esc(selected.chain)}</span></div></div>
+    ${merklRate(selected)}
     <dl class="facts">
-      <div><dt>You earn per year</dt><dd class="num">${money(amt * best.apy)}</dd></div>
-      <div><dt>Per month</dt><dd class="num">${money((amt * best.apy) / 12)}</dd></div>
-      <div><dt>Total deposits</dt><dd class="num">${fmtUsd(best.tvlUsd)}</dd></div>
-      <div><dt>Withdrawable now</dt><dd class="num">${fmtUsd(best.liquidityUsd)}</dd></div>
+      <div><dt>Base earnings per year</dt><dd class="num">${money(amt * selected.apy)}</dd></div>
+      <div><dt>Per month</dt><dd class="num">${money((amt * selected.apy) / 12)}</dd></div>
+      <div><dt>Total deposits</dt><dd class="num">${fmtUsd(selected.tvlUsd)}</dd></div>
+      <div><dt>Withdrawable now</dt><dd class="num">${fmtUsd(selected.liquidityUsd)}</dd></div>
     </dl>
-    ${best.protocol === 'Morpho' ? `<p class="note">A curated Morpho vault: the curator picks which loans it funds. Higher yields usually mean riskier loans.</p>` : ''}
-    <button class="cta" data-d="0" ${terminalState.busy || !(amt > 0) ? 'disabled' : ''}>${terminalState.busy ? 'Waiting for your wallet…' : !(amt > 0) ? 'Enter an amount' : `Deposit ${esc(amt.toLocaleString())} ${esc(best.asset.symbol)} on ${esc(best.protocol)}`}</button>
-    <button type="button" class="link fund-link" data-lfund="0">Deposit from another network</button>
+    ${selected.protocol === 'Morpho' ? `<p class="note">A curated Morpho vault: the curator picks which loans it funds. Higher yields usually mean riskier loans.</p>` : ''}
+    <button class="cta" ${terminalState.busy || !(amt > 0) ? 'disabled' : ''}>${terminalState.busy ? 'Waiting for your wallet…' : !(amt > 0) ? 'Enter an amount' : `Deposit ${esc(amt.toLocaleString())} ${esc(selected.asset.symbol)} on ${esc(selected.protocol)}`}</button>
+    <button type="button" class="link fund-link" ${terminalState.busy ? 'disabled' : ''}>Deposit from another network</button>
     <p class="fine">One confirmation in wallets that batch, two otherwise (approve, deposit). Withdraw any time the market has liquidity.</p>`
-    : `<p class="empty">${all.length ? `No market takes ${esc(amt.toLocaleString())} ${esc(sym)}${terminalState.lendChain ? ' on this network' : ''}. Try a smaller amount${terminalState.lendChain ? ' or all networks' : ''}.` : 'Checking every market for the best rate…'}</p>`;
+      : terminalState.lendKey
+        ? '<p class="empty">The selected market is unavailable for this amount. Change the amount or select another market.</p>'
+        : `<p class="empty">${all.length ? `No market takes ${esc(amt.toLocaleString())} ${esc(sym)}${terminalState.lendChain ? ' on this network' : ''}. Try a smaller amount${terminalState.lendChain ? ' or all networks' : ''}.` : 'Checking every market for the best rate…'}</p>`;
+
+  if (selected) {
+    $('lendBest').querySelector('.cta').onclick = () => deposit(selected);
+    $('lendBest').querySelector('.fund-link').onclick = () =>
+      openFunding(Funding.lend(selected), $('lendAmt').value);
+  }
 
   $('lendCount').textContent = list.length ? `· ${list.length}` : '';
-  const fund = (r) => openFunding(Funding.lend(r), $('lendAmt').value);
-  lendStore.set({ list, amount: amt, busy: terminalState.busy, execute: deposit, fund });
-  const fundButton = $('lendBest').querySelector('[data-lfund]');
-  if (fundButton) fundButton.onclick = () => fund(best);
-  const depositButton = $('lendBest').querySelector('[data-d]');
-  if (depositButton) depositButton.onclick = () => deposit(best);
+  const select = (market) => {
+    if (terminalState.busy) return;
+    terminalState.lendKey = mkey(market);
+    renderLend();
+    $('lendBest').focus({ preventScroll: true });
+    $('lendBest').scrollIntoView({ block: 'nearest' });
+  };
+  lendStore.set({ list, selected, empty, amount: amt, busy: terminalState.busy, select, merklRate });
 
   // network picker: each network's best rate for this stablecoin and amount, best first
   const ids = [...new Map(all.map((r) => [String(r.chainId), r.chain])).entries()];
   const bestOn = (id) => {
-    const rs = (data.lend || []).filter((r) => isWant(r) && (!id || String(r.chainId) === id) && fits(r, amt));
+    const rs = (terminalState.merklOnly ? all.filter(hasMerkl) : all).filter(
+      (r) => isWant(r) && (!id || String(r.chainId) === id) && fits(r, amt),
+    );
     return rs.length ? Math.max(...rs.map((r) => r.apy)) : null;
   };
   const opts = [
@@ -101,20 +130,32 @@ function renderLend() {
     ...ids.map(([v, t]) => ({ v, t, rate: bestOn(v) })).sort((a, b) => (b.rate ?? -1) - (a.rate ?? -1)),
   ];
   const cur = opts.find((o) => o.v === terminalState.lendChain) || opts[0];
-  $('lendChainLabel').textContent = cur.t;
-  $('lendChainMeta').textContent = cur.rate != null ? (cur.v ? 'up to ' : 'best ') + pct(cur.rate) : 'no market';
-  const item = (o) =>
-    `<button type="button" role="option" data-v="${esc(o.v)}" aria-selected="${o.v === terminalState.lendChain}"${o.rate == null ? ' class="na"' : ''}><span>${esc(o.t)}</span><span class="num">${o.rate != null ? pct(o.rate) : 'none'}</span></button>`;
-  $('lendChainList').innerHTML = item(opts[0]) + '<div class="sep"></div>' + opts.slice(1).map(item).join('');
+  setPicker(
+    $('lendDD'),
+    opts.map((o) => ({
+      value: o.v,
+      label: o.t,
+      network: +o.v,
+      rate: o.rate != null ? (o.v ? 'up to ' : 'best ') + pct(o.rate) : 'No market',
+    })),
+    cur.v,
+  );
   $('lendStatus').innerHTML =
     `Updated ${data.updatedAt ? new Date(data.updatedAt).toLocaleTimeString() : '—'} · refreshes every minute`;
   renderDeposits();
 }
 
+$('lendMerkl').onclick = () => {
+  terminalState.merklOnly = !terminalState.merklOnly;
+  if (terminalState.merklOnly && !lendList().some((r) => mkey(r) === terminalState.lendKey && hasMerkl(r)))
+    terminalState.lendKey = null;
+  renderLend();
+};
 $('lendAmt').oninput = renderLend;
 document.querySelectorAll('#lendSeg button').forEach(
   (b) =>
     (b.onclick = () => {
+      if (terminalState.lendWant !== b.dataset.v) terminalState.lendKey = null;
       terminalState.lendWant = b.dataset.v;
       document.querySelectorAll('#lendSeg button').forEach((x) => {
         x.classList.toggle('on', x === b);
@@ -123,30 +164,11 @@ document.querySelectorAll('#lendSeg button').forEach(
       renderLend();
     }),
 );
-const lendDD = $('lendDD'),
-  lendDDBtn = lendDD.querySelector('.dd-btn');
-const lendOpen = (open) => {
-  lendDD.classList.toggle('open', open);
-  $('lendChainList').hidden = !open;
-  lendDDBtn.setAttribute('aria-expanded', open);
-};
-lendDDBtn.onclick = () => lendOpen($('lendChainList').hidden);
-$('lendChainList').onclick = (e) => {
-  const b = e.target.closest('[data-v]');
-  if (!b) return;
-  terminalState.lendChain = b.dataset.v;
-  lendOpen(false);
+$('lendDD').onchange = () => {
+  terminalState.lendKey = null;
+  terminalState.lendChain = $('lendDD').value;
   renderLend();
 };
-document.addEventListener('click', (e) => {
-  if (!lendDD.contains(e.target)) lendOpen(false);
-});
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && lendDD.classList.contains('open')) {
-    lendOpen(false);
-    lendDDBtn.focus();
-  }
-});
 $('refreshDep').onclick = () => loadDeposits();
 
 async function deposit(r) {

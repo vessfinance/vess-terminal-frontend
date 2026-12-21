@@ -1,3 +1,6 @@
+import { setPicker } from './picker.js';
+import { repayAdapter, repayAave, prepareRepayment, runRepayment } from './repay.js';
+import { merklRate } from './merkl.js';
 import { fmtUsd, money, pct, heat } from './format.js';
 import { borrowStore } from './stores.js';
 import { ethers } from 'ethers';
@@ -5,7 +8,7 @@ import { terminalState } from './state.js';
 import { features, $ } from './shared.js';
 import { activityStore, statusStore } from './stores.js';
 import { openFunding, Funding } from './funding.js';
-import { apiJson, measure, userError, deadline, timing, reviewAction, venueFetch } from './runtime.js';
+import { apiJson, withRpc, measure, userError, deadline, timing, reviewAction, venueFetch } from './runtime.js';
 import { walletProvider, connect, signer } from './wallet.js';
 import { checkWallet, openBatch, flushBatch } from './transactions.js';
 import { validateMarket, validateKyber } from './safety.js';
@@ -17,7 +20,7 @@ import { op, renderOptions } from './options.js';
 import { VENUES } from './venues.js';
 import { renderHome } from './home.js';
 import { renderFixed } from './fixed.js';
-import { renderSwap } from './swap.js';
+import { renderSwap, img, networkLogo } from './swap.js';
 
 const NATIVE = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
 // chains whose gas token is ETH, so ETH can be wrapped into WETH; elsewhere the user must already hold WETH
@@ -102,7 +105,7 @@ function useSuggested() {
 
 function render() {
   const list = candidates(),
-    best = list[0],
+    best = terminalState.borrowKey ? list.find((r) => mkey(r) === terminalState.borrowKey) : list[0],
     amt = +$('amount').value || 0,
     sym = $('asset').value;
   const sug = suggest(best);
@@ -118,7 +121,7 @@ function render() {
         ? `≈ <b>${money(c)}</b>. Sized so your loan uses half the limit; updates with the ETH price.`
         : `≈ <b>${money(c)}</b>.${sug && Math.abs(sug - col) > 1e-6 ? ` <button class="link" data-action="suggest">Use suggested ${sug} ETH</button>` : ''}`;
 
-  $('statRate').textContent = best ? pct(best.apy) : '—';
+  $('statRate').textContent = list.length ? pct(list[0].apy) : '—';
   $('statMarkets').textContent = data.rates.length || '—';
   $('statNets').textContent = new Set(data.rates.map((r) => r.chainId)).size || '—';
 
@@ -130,9 +133,10 @@ function render() {
     const liq = data.ethUsd * k.used,
       fall = 1 - k.used;
     $('best').innerHTML = `
-      <div class="q-top"><span>Cheapest for ${esc(amt.toLocaleString())} ${esc(sym)}</span><span>best of ${list.length}</span></div>
+      <div class="q-top"><span>${terminalState.borrowKey ? 'Selected market' : 'Cheapest for ' + esc(amt.toLocaleString()) + ' ' + esc(sym)}</span><span>${terminalState.borrowKey ? esc(best.market) : 'best of ' + list.length}</span></div>
       <div class="q-main"><div class="q-apy num fire">${pct(best.apy)}</div>
         <div class="q-who"><b>${p}</b><span>on ${esc(best.chain)} · per year, variable</span></div></div>
+      ${merklRate(best)}
       <dl class="facts">
         <div><dt>Interest per year</dt><dd class="num">${money(amt * best.apy)}</dd></div>
         <div><dt>Max you could borrow</dt><dd class="num">${c ? money(c * best.ltv) : '—'}</dd></div>
@@ -152,23 +156,29 @@ function render() {
               : ''
       }
       <button class="cta ${k.level === 'risky' ? 'warn' : ''}" data-i="0" ${blocked ? 'disabled' : ''}>${terminalState.busy ? 'Waiting for your wallet…' : k.level === 'over' ? 'Borrow less or lock more ETH' : !(amt > 0) ? 'Enter an amount' : `Borrow ${esc(amt.toLocaleString())} ${esc(best.asset.symbol)} on ${p}`}</button>
-      <button type="button" class="link fund-link" data-bfund="0">Fund collateral from another network</button>
       <p class="fine">You'll confirm 1–4 steps in your wallet. Network fees extra.</p>`;
   } else {
-    $('best').innerHTML = data.rates.length
-      ? `<p class="empty">No market can lend ${esc(amt.toLocaleString())} ${esc(sym)}${$('chain').value ? ' on this network' : ''}. Try a smaller amount${$('chain').value ? ' or all networks' : ''}.</p>`
-      : `<p class="empty">Checking every market for the cheapest rate…</p>`;
+    $('best').innerHTML = terminalState.borrowKey
+      ? '<p class="empty">Selected market unavailable for this amount. Change the amount or network, or choose another market.</p>'
+      : data.rates.length
+        ? `<p class="empty">No market can lend ${esc(amt.toLocaleString())} ${esc(sym)}${$('chain').value ? ' on this network' : ''}. Try a smaller amount${$('chain').value ? ' or all networks' : ''}.</p>`
+        : `<p class="empty">Checking every market for the cheapest rate…</p>`;
   }
 
   $('ratesCount').textContent = list.length ? `· ${list.length}` : '';
-  const fund = (r) => openFunding(Funding.wallet(r.protocol + ' collateral', r.chainId, r.collateral));
-  borrowStore.set({ list, amount: amt, busy: terminalState.busy, risks: list.map(risk), execute: borrow, fund });
-  const fundButton = $('best').querySelector('[data-bfund]');
-  if (fundButton) fundButton.onclick = () => fund(list[0]);
+  borrowStore.set({
+    list,
+    amount: amt,
+    busy: terminalState.busy,
+    merklRate,
+    risks: list.map(risk),
+    execute: borrow,
+    selected: best,
+  });
   const borrowButton = $('best').querySelector('button[data-i]');
   if (borrowButton) {
     if (terminalState.busy) borrowButton.disabled = true;
-    borrowButton.onclick = () => borrow(list[0]);
+    borrowButton.onclick = () => borrow(best);
   }
   renderChainPicker();
   const errs = Object.keys(data.errors || {})
@@ -184,6 +194,7 @@ function render() {
 document.querySelectorAll('#borrow .seg button').forEach(
   (b) =>
     (b.onclick = () => {
+      terminalState.borrowKey = null;
       $('asset').value = b.dataset.v;
       document.querySelectorAll('#borrow .seg button').forEach((x) => {
         x.classList.toggle('on', x === b);
@@ -211,44 +222,22 @@ function renderChainPicker() {
   const all = opts.shift(),
     rest = opts.sort((a, b) => (a.rate ?? 9) - (b.rate ?? 9));
   const cur = [all, ...rest].find((o) => o.v === sel.value) || all;
-  $('chainLabel').textContent = cur.t;
-  $('chainMeta').textContent = cur.rate != null ? (cur.v ? 'from ' : 'cheapest ') + pct(cur.rate) : 'no market';
-  const item = (o) =>
-    `<button type="button" role="option" data-v="${esc(o.v)}" aria-selected="${o.v === sel.value}"${o.rate == null ? ' class="na"' : ''}><span>${esc(o.t)}</span><span class="num">${o.rate != null ? pct(o.rate) : '—'}</span></button>`;
-  $('chainList').innerHTML = item(all) + '<div class="sep"></div>' + rest.map(item).join('');
+  setPicker(
+    $('chainDD'),
+    [all, ...rest].map((o) => ({
+      value: o.v,
+      label: o.t,
+      network: +o.v,
+      rate: o.rate != null ? (o.v ? 'from ' : 'cheapest ') + pct(o.rate) : 'No market',
+    })),
+    cur.v,
+  );
 }
-const dd = $('chainDD'),
-  ddBtn = dd.querySelector('.dd-btn');
-const ddOpen = (open) => {
-  dd.classList.toggle('open', open);
-  $('chainList').hidden = !open;
-  ddBtn.setAttribute('aria-expanded', open);
-  if (open) $('chainList').querySelector('[aria-selected=true]')?.focus();
-};
-ddBtn.onclick = () => ddOpen($('chainList').hidden);
-$('chainList').onclick = (e) => {
-  const b = e.target.closest('[data-v]');
-  if (!b) return;
-  $('chain').value = b.dataset.v;
-  ddOpen(false);
-  ddBtn.focus();
+$('chainDD').onchange = () => {
+  terminalState.borrowKey = null;
+  $('chain').value = $('chainDD').value;
   render();
 };
-document.addEventListener('click', (e) => {
-  if (!dd.contains(e.target)) ddOpen(false);
-});
-document.addEventListener('keydown', (e) => {
-  if (dd.classList.contains('open') && e.key === 'Escape') {
-    ddOpen(false);
-    ddBtn.focus();
-  }
-  if (dd.classList.contains('open') && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-    const items = [...$('chainList').querySelectorAll('[data-v]')],
-      i = items.indexOf(document.activeElement);
-    items[Math.max(0, Math.min(items.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)))]?.focus();
-    e.preventDefault();
-  }
-});
 
 let ratesTimer,
   loadingRates = false;
@@ -452,44 +441,137 @@ async function unwrap(s, r, amt) {
   );
 }
 
+// Read the destination before requesting a network switch. An RPC failure is not a zero balance.
+async function collateralShortfall(r, required, owner) {
+  const read = async (p) => {
+    if (same(r.collateral.address, NATIVE)) return required - (await p.getBalance(owner));
+    const token = new ethers.Contract(r.collateral.address, ERC20, p);
+    const missing = required - (await token.balanceOf(owner));
+    if (missing <= 0n || !ETH_GAS.has(r.chainId)) return missing;
+    return missing - (await p.getBalance(owner));
+  };
+  const wallet = walletProvider();
+  const current = Number(await wallet.request({ method: 'eth_chainId' }));
+  if (current !== (FORK || r.chainId)) {
+    try {
+      return await deadline(withRpc(r.chainId, read), timing.account, 'Balance unavailable');
+    } catch {
+      await switchChain(r.chainId, wallet);
+    }
+  }
+  const provider = new ethers.BrowserProvider(wallet);
+  if (Number((await provider.getNetwork()).chainId) !== (FORK || r.chainId))
+    throw Error('Check your wallet network and retry.');
+  return read(provider);
+}
+
+// Only restore display inputs. Borrowing always requires a new click and fresh checks.
+export function reviewBorrow(job) {
+  const { key, amount, col } = job.borrow;
+  const market = data.rates.find(
+    (r) =>
+      mkey(r) === key &&
+      r.chainId === job.target?.chainId &&
+      Funding.matches(r.collateral.address, job.target.address),
+  );
+  if (
+    !market ||
+    ![amount, col].every((v) => typeof v === 'string' && v.length <= 78 && /^\d*\.?\d+$/.test(v) && +v > 0)
+  ) {
+    log('The original loan is unavailable. Review current markets before borrowing.', 'bad');
+    return false;
+  }
+  selectBorrowMarket(market, amount, col);
+  location.hash = 'borrow';
+  render();
+  requestAnimationFrame(() => $('best').scrollIntoView({ block: 'nearest' }));
+  return true;
+}
+
+export function selectBorrowMarket(market, amount, col) {
+  const symbol = isUsdt(market.asset.symbol) ? 'USDT' : 'USDC';
+  $('amount').value = amount;
+  $('collateral').value = col;
+  terminalState.colAuto = false;
+  $('chain').value = String(market.chainId);
+  $('asset').value = symbol;
+  for (const b of document.querySelectorAll('#borrow .seg button')) {
+    b.classList.toggle('on', b.dataset.v === symbol);
+    b.setAttribute('aria-checked', String(b.dataset.v === symbol));
+  }
+  terminalState.borrowKey = mkey(market);
+}
+
 async function borrow(r) {
-  if (!terminalState.account) return connect();
+  if (terminalState.busy || terminalState.batch) return;
+  if (!terminalState.account) {
+    await connect();
+    if (!terminalState.account || terminalState.busy || terminalState.batch) return;
+  }
+  const owner = terminalState.account,
+    revision = terminalState.walletRevision;
   const amount = $('amount').value,
     col = $('collateral').value;
   if (!(+amount > 0) || !(+col > 0)) return log('Enter a borrow amount and ETH collateral.', 'bad');
   const l = yourLtv(r);
   if (l > r.ltv)
     return log(`LTV ${pct(l)} exceeds ${r.protocol}'s limit ${pct(r.ltv)}. Add collateral or borrow less.`, 'bad');
-  if (l > r.ltv * SAFE) {
-    const threshold = r.lt || r.ltv,
-      factor = threshold / l,
-      drop = 1 - 1 / factor;
-    const message =
-      'LTV ' +
-      pct(l) +
-      ' · Health factor ' +
-      factor.toFixed(2) +
-      '\nEstimated liquidation at ' +
-      money(data.ethUsd / factor) +
-      ' per ETH, a ' +
-      pct(drop) +
-      ' drop. Interest and other positions can move this threshold.';
-    if (!(await reviewAction('Review liquidation risk', message, 'Continue borrowing'))) return;
-  }
-
   terminalState.busy = true;
   render();
   renderPositions();
   try {
-    await switchChain(r.chainId);
-    const s = await signer(),
-      me = await s.getAddress();
+    validateMarket(r);
     const colAmt = ethers.parseUnits(col, r.collateral.decimals),
       debt = ethers.parseUnits(amount, r.asset.decimals);
+    const missing = await collateralShortfall(r, colAmt, owner);
+    const checkRequest = () => {
+      if (
+        revision !== terminalState.walletRevision ||
+        owner !== terminalState.account ||
+        $('amount').value !== amount ||
+        $('collateral').value !== col ||
+        document.body.dataset.view !== 'borrow' ||
+        !candidates().some(
+          (x) => mkey(x) === mkey(r) && same(x.collateral.address, r.collateral.address) && x.ltv === r.ltv,
+        )
+      )
+        throw Error('Wallet or loan changed. Review the loan again.');
+    };
+    checkRequest();
+    if (missing > 0n) {
+      if (FORK) throw Error('Insufficient collateral on the local fork.');
+      const dest = Funding.wallet(r.protocol + ' collateral', r.chainId, r.collateral);
+      dest.min = missing.toString();
+      dest.borrow = { key: mkey(r), amount, col, symbol: r.asset.symbol };
+      dest.countsEth = ETH_GAS.has(r.chainId);
+      return openFunding(dest);
+    }
+    if (l > r.ltv * SAFE) {
+      const threshold = r.lt || r.ltv,
+        factor = threshold / l,
+        drop = 1 - 1 / factor;
+      const message =
+        'LTV ' +
+        pct(l) +
+        ' · Health factor ' +
+        factor.toFixed(2) +
+        '\nEstimated liquidation at ' +
+        money(data.ethUsd / factor) +
+        ' per ETH, a ' +
+        pct(drop) +
+        ' drop. Interest and other positions can move this threshold.';
+      if (!(await reviewAction('Review liquidation risk', message, 'Continue borrowing'))) return;
+      checkRequest();
+    }
+
+    if (Number(await walletProvider().request({ method: 'eth_chainId' })) !== (FORK || r.chainId))
+      await switchChain(r.chainId);
+    const s = await signer(),
+      me = await s.getAddress();
+    checkRequest();
     log(
       `Borrowing ${amount} ${r.asset.symbol} on ${r.protocol} (${r.chain}) against ${col} ${r.collateral.symbol}`,
     );
-    validateMarket(r);
     await openBatch(r.chainId, s);
 
     if (r.tx.kind === 'aave') {
@@ -516,11 +598,12 @@ async function borrow(r) {
     showTab('positions');
   } catch (e) {
     terminalState.batch = null;
-    terminalState.busy = false;
     log(userError(e), 'bad');
+  } finally {
+    terminalState.busy = false;
+    render();
+    renderPositions();
   }
-  terminalState.busy = false;
-  render();
   await loadPositions();
 }
 
@@ -599,7 +682,7 @@ async function loadPositions() {
     terminalState.walletChainId = chainId;
     const chainName = chainLabel(chainId);
     $('posChain').textContent = `on ${chainName}`;
-    $('walletChain').textContent = chainName;
+    $('walletChain').innerHTML = img(networkLogo(chainId), '', chainName) + esc(chainName);
     $('walletChain').hidden = false;
     const [loans] = await Promise.all([
       scanLoans(p, chainId, owner),
@@ -786,7 +869,7 @@ const levOk = (r) =>
   KYBER[r.chainId] &&
   (r.liquidityUsd == null || r.liquidityUsd >= 1000);
 const mkey = (r) =>
-  [r.chainId, r.tx.kind === 'morpho' ? morphoId(r.tx.marketParams) : r.tx.pool, r.asset.address]
+  [r.chainId, r.tx.kind === 'morpho' ? morphoId(r.tx.marketParams) : (r.tx.pool ?? r.tx.vault), r.asset.address]
     .join(':')
     .toLowerCase();
 const netAt = (r, L) => (r.colApy || 0) * L - r.apy * (L - 1);
@@ -847,19 +930,22 @@ async function renderLev() {
     )
     .join('');
 
-  // preview: the same planner the transaction uses, with estimated swap prices
+  // Estimate one collateral swap with an Aave adapter or use the loop planner.
   const dep = mode === 'open' ? +$('levDep').value || 0 : 0,
-    s0 = { col: cur.col + dep, debt: cur.debt };
+    s0 = { col: cur.col + dep, debt: cur.debt },
+    target = mode === 'close' ? 0 : targetDebt(s0.col, s0.debt, data.ethUsd, lev.L),
+    reducing = target < cur.debt,
+    direct = reducing && repayAdapter(r),
+    payout = reducing ? esc(r.collateral.symbol) : 'ETH';
   let plan = null,
     err = '';
   try {
-    if (mode === 'close')
+    if (direct) {
+      const withdraw = (cur.debt - target) / estSwap('sell', 1);
+      plan = { col: cur.col - withdraw, debt: target, legs: [{ withdraw }] };
+    } else if (mode === 'close')
       plan = has ? await planLegs({ ...s0, P: data.ethUsd, ltv: r.ltv, target: 0, close: true }, estSwap) : null;
-    else if (s0.col > 0)
-      plan = await planLegs(
-        { ...s0, P: data.ethUsd, ltv: r.ltv, target: targetDebt(s0.col, s0.debt, data.ethUsd, lev.L) },
-        estSwap,
-      );
+    else if (s0.col > 0) plan = await planLegs({ ...s0, P: data.ethUsd, ltv: r.ltv, target }, estSwap);
   } catch (x) {
     err = x.message;
   }
@@ -918,18 +1004,20 @@ async function renderLev() {
     : 'How much ETH to put in.';
   const n = plan?.legs.length || 0,
     up = plan?.legs[0]?.borrow != null;
-  $('levRoute').innerHTML = !n
-    ? ''
-    : up
-      ? `<b>Borrow ${esc(r.asset.symbol)}</b><i>→</i><b>Swap</b><i>→</i><b>Supply ETH</b><span class="x">×${n}</span>`
-      : `<b>Withdraw ETH</b><i>→</i><b>Swap</b><i>→</i><b>Repay ${esc(r.asset.symbol)}</b><span class="x">×${n}</span>`;
+  $('levRoute').innerHTML = direct
+    ? `<b>Swap ${payout}</b><i>→</i><b>Repay ${esc(r.asset.symbol)}</b>`
+    : !n
+      ? ''
+      : up
+        ? `<b>Borrow ${esc(r.asset.symbol)}</b><i>→</i><b>Swap</b><i>→</i><b>Supply ETH</b><span class="x">×${n}</span>`
+        : `<b>Withdraw ETH</b><i>→</i><b>Swap</b><i>→</i><b>Repay ${esc(r.asset.symbol)}</b><span class="x">×${n}</span>`;
   const moved = plan ? Math.abs(nx.debt - cur.debt) : 0,
     ethMoved = plan ? plan.legs.reduce((a, l) => a + (l.supply || l.withdraw || 0), 0) : 0;
   $('levSum').innerHTML =
     mode === 'close'
       ? `
       <div><dt>Repay</dt><dd class="num">${money(cur.debt)}</dd></div><div><dt>Sell for it</dt><dd class="num">≈ ${eth(ethMoved)} ETH</dd></div>
-      <div><dt>ETH back to you</dt><dd class="num">≈ ${eth(plan ? plan.col : 0)}</dd></div><div><dt>Swaps</dt><dd class="num">${n}</dd></div>`
+      <div><dt>${payout} back to you</dt><dd class="num">≈ ${eth(plan ? plan.col : 0)}</dd></div><div><dt>Swaps</dt><dd class="num">${n}</dd></div>`
       : `<div><dt>${up || mode === 'open' ? 'You borrow' : 'You repay'}</dt><dd class="num">${money(moved)}</dd></div>
        <div><dt>${up || mode === 'open' ? 'ETH bought' : 'ETH sold'}</dt><dd class="num">${eth(ethMoved)}</dd></div>
        <div><dt>Liquidated if ETH hits</dt><dd class="num lv-${levelOf(ns.used)}">${ns.liqPrice ? money(ns.liqPrice) : '—'}</dd></div>
@@ -943,7 +1031,7 @@ async function renderLev() {
     : err
       ? err
       : mode === 'close'
-        ? `Close and get ≈ ${eth(plan?.col || 0)} ETH back`
+        ? `Close and get ≈ ${eth(plan?.col || 0)} ${reducing ? r.collateral.symbol : 'ETH'} back`
         : mode === 'open'
           ? dep > 0
             ? `Open ${lx(lev.L)} long on ${r.protocol}`
@@ -955,8 +1043,9 @@ async function renderLev() {
               : lev.L <= 1
                 ? 'Repay all debt'
                 : `Reduce to ${lx(lev.L)}`;
-  $('levFine').textContent =
-    `${n ? n + ' swap' + (n > 1 ? 's' : '') + ' via KyberSwap, max 0.5% slippage each. ' : ''}One confirmation in wallets that batch (MetaMask smart account, Coinbase, Rabby); others confirm each step.`;
+  $('levFine').textContent = reducing
+    ? `${direct ? 'Aave uses one swap when a direct quote is available. ' : ''}Up to 3 transactions. Without a direct route or wallet batching, you’ll review a one-use contract and its permissions before signing.`
+    : `${n ? n + ' swap' + (n > 1 ? 's' : '') + ' via KyberSwap, max 0.5% slippage each. ' : ''}Wallets with batching can confirm once. Others confirm each step.`;
 
   // markets table
   $('levCount').textContent = ms.length ? `· ${ms.length}` : '';
@@ -969,7 +1058,7 @@ async function renderLev() {
         drop = 1 - (L - 1) / L / (m.lt || m.ltv);
       return `<tr class="${mkey(m) === lev.key ? 'sel' : ''}">
       <td class="proto"><b>${esc(m.protocol)}</b><span><span class="show-sm">${esc(m.chain)} · </span><span class="hide-sm">${esc(m.market)} · </span>${esc(m.asset.symbol)}</span></td>
-      <td class="hide-sm">${esc(m.chain)}</td><td class="r num hide-sm hide-md">${pct(m.colApy || 0)}</td><td class="r num">${pct(m.apy)}</td>
+      <td class="hide-sm">${esc(m.chain)}</td><td class="r num hide-sm hide-md">${pct(m.colApy || 0)}</td><td class="r num">${pct(m.apy)}${merklRate(m)}</td>
       <td class="r num hide-sm hide-md">${lx(maxLeverage(m.ltv))}</td><td class="r num ${net >= 0 ? 'pos' : 'neg'}"><b>${(net >= 0 ? '+' : '') + pct(net)}</b></td>
       <td class="r num hide-sm hide-md">${Math.round(drop * 100)}%</td>
       <td class="r"><button class="btn btn-sm" data-m="${i}">${mkey(m) === lev.key ? 'Selected' : 'Select'}</button></td></tr>`;
@@ -1010,10 +1099,11 @@ $('levGo').onclick = () => {
   if (r) runLev(r, levPos(r) ? lev.tab : 'open');
 };
 
-// mode: 'open' (deposit + lever up) | 'adjust' (to lev.L, either way) | 'close' (unwind fully, ETH back to the wallet)
+// mode: 'open' (deposit + lever up) | 'adjust' (to lev.L, either way) | 'close' (withdraw remaining collateral)
 async function runLev(r, mode) {
   if (!terminalState.account) return connect();
   const e = levPos(r),
+    L = lev.L,
     P = data.ethUsd;
   terminalState.busy = true;
   render();
@@ -1037,6 +1127,19 @@ async function runLev(r, mode) {
     const dep = mode === 'open' ? ethers.parseUnits($('levDep').value || '0', cd) : 0n,
       cur = posState(r, e);
     const s0 = { col: cur.col + +ethers.formatUnits(dep, cd), debt: cur.debt };
+    const target = mode === 'close' ? 0 : targetDebt(s0.col, s0.debt, P, L);
+    const reducing = target < cur.debt;
+    let helper;
+    if (reducing) {
+      validateMarket(r);
+      await openBatch(r.chainId, s);
+      if (repayAdapter(r) && (await repayAave(r, s, me, units(target, dd), mode === 'close'))) {
+        terminalState.busy = false;
+        log(mode === 'close' ? 'Debt repaid and collateral withdrawn.' : 'Repayment confirmed.', 'ok');
+        return;
+      }
+      if (!terminalState.batch.atomic) helper = await prepareRepayment(r, s, me, target === 0, mode === 'close');
+    }
     log(`Pricing swaps for ${r.protocol} on ${r.chain}…`);
     const quotes = [];
     const swap = async (dir, x) => {
@@ -1047,7 +1150,7 @@ async function runLev(r, mode) {
           buy ? r.asset.address : r.collateral.address,
           buy ? r.collateral.address : r.asset.address,
           units(x, buy ? dd : cd),
-          me,
+          helper?.address || me,
         );
       quotes.push(q);
       return +ethers.formatUnits(q.min, buy ? cd : dd);
@@ -1057,7 +1160,7 @@ async function runLev(r, mode) {
         ...s0,
         P,
         ltv: r.ltv,
-        target: mode === 'close' ? 0 : targetDebt(s0.col, s0.debt, P, lev.L),
+        target,
         close: mode === 'close',
       },
       swap,
@@ -1065,6 +1168,12 @@ async function runLev(r, mode) {
     const router = quotes[0]?.router;
     if (quotes.some((q) => !same(q.router, router)))
       throw new Error('Swap router changed between quotes. Try again.');
+    if (helper) {
+      await runRepayment(r, s, e, helper, quotes, mode === 'close');
+      terminalState.busy = false;
+      log('Repayment confirmed.', 'ok');
+      return;
+    }
     const pool = r.tx.kind === 'aave' ? new ethers.Contract(r.tx.pool, POOL, s) : null,
       m = pool ? null : new ethers.Contract(r.tx.morpho, MORPHO, s),
       mp = r.tx.marketParams;
@@ -1076,11 +1185,11 @@ async function runLev(r, mode) {
         ? send(label, pool, 'supply', [r.collateral.address, amt, me, 0])
         : send(label, m, 'supplyCollateral', [mp, amt, me, '0x']);
     const swapTx = (q, label) => sendTx(label, s, { to: q.router, data: q.data, value: 0n });
-    const what = mode === 'open' ? `Open ${lx(lev.L)}` : mode === 'close' ? 'Close' : `Leverage to ${lx(lev.L)}`;
+    const what = mode === 'open' ? `Open ${lx(L)}` : mode === 'close' ? 'Close' : `Leverage to ${lx(L)}`;
     log(`${what}: ${plan.legs.length} swap${plan.legs.length === 1 ? '' : 's'} priced.`);
 
     validateMarket(r);
-    await openBatch(r.chainId, s);
+    if (!reducing) await openBatch(r.chainId, s);
     if (dep > 0n || up) await ensureCollateral(s, r, dep, spender, dep + (up ? sum((q) => q.min) : 0n));
     if (dep > 0n) await supply(dep, `Supply ${ethers.formatUnits(dep, cd)} ETH`);
     if (up) {
@@ -1140,7 +1249,7 @@ async function runLev(r, mode) {
       await (pool
         ? send('Withdraw the rest', pool, 'withdraw', [r.collateral.address, MAX, me])
         : send('Withdraw the rest', m, 'withdrawCollateral', [mp, left, me, me]));
-      await unwrap(s, r, left);
+      if (!reducing) await unwrap(s, r, left);
     }
     await flushBatch(what);
     terminalState.busy = false;
@@ -1149,10 +1258,10 @@ async function runLev(r, mode) {
     terminalState.batch = null;
     terminalState.busy = false;
     log(userError(x), 'bad');
+  } finally {
+    render();
+    await loadPositions();
   }
-  terminalState.busy = false;
-  render();
-  await loadPositions();
 }
 
 function activateView(v, changed) {
@@ -1231,6 +1340,7 @@ export {
   approve,
   send,
   MAX,
+  MP,
   sourceStatus,
   morphoId,
   MORPHO,

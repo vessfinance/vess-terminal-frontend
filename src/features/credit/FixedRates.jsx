@@ -80,7 +80,7 @@ export default function FixedRates({ view }) {
               </label>
               <div className="box">
                 <input id="fxCol" type="number" min="0" step="any" inputMode="decimal" />
-                <select className="sel fx-colsel" id="fxColTok" aria-label="Collateral token"></select>
+                <button type="button" className="sel fx-colsel" id="fxColTok" aria-label="Collateral token" />
               </div>
               <div className="gauge" id="fxGauge" aria-hidden="true"></div>
               <div className="note" id="fxColHint"></div>

@@ -336,11 +336,13 @@ function DeriveTicket({ owner, row, stale, terminal, closingAccount }) {
               disabled={busy || !!request}
               onChange={(e) => setId(e.target.value)}
             >
-              {value.accounts.map((a) => (
-                <option key={a.subaccount_id} value={a.subaccount_id}>
-                  #{a.subaccount_id} · {usd(+a.subaccount_value)}
-                </option>
-              ))}
+              {[...value.accounts]
+                .sort((a, b) => Number(b.subaccount_value) - Number(a.subaccount_value))
+                .map((a) => (
+                  <option key={a.subaccount_id} value={a.subaccount_id}>
+                    #{a.subaccount_id} · {usd(+a.subaccount_value)}
+                  </option>
+                ))}
             </select>
           </label>
         </>

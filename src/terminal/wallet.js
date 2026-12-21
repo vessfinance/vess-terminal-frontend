@@ -22,6 +22,7 @@ const Wallets = (() => {
     if (p.isRabby) return 'Rabby Wallet';
     if (p.isCoinbaseWallet) return 'Coinbase Wallet';
     if (p.isBraveWallet) return 'Brave Wallet';
+    if (p.isBitKeep || p.isBitgetWallet) return 'Bitget Wallet';
     if (p.isPhantom) return 'Phantom';
     if (p.isTrust || p.isTrustWallet) return 'Trust Wallet';
     if (p.isOKExWallet || p.isOkxWallet) return 'OKX Wallet';
@@ -46,14 +47,30 @@ const Wallets = (() => {
   }
 
   function heading(title, message) {
-    pickerStore.set({ title, message, choices: [] });
+    pickerStore.set({ title, message, choices: [], back: page === 'accounts' ? () => showWallets() : null });
   }
-  function choice(label, action, address = false, icon) {
-    const safe = icon && /^data:image\/(png|webp|jpeg|svg\+xml);base64,/i.test(icon) && icon.length < 100000;
+  function choice(label, action, address = false, provider) {
     const screen = pickerStore.get();
+    const info = provider && [...announced.values()].find((x) => x.provider === provider);
+    const fallback = {
+      Phantom: 'phantomWallet',
+      'Bitget Wallet': 'bitgetWallet',
+      'OKX Wallet': 'okxWallet',
+      MetaMask: 'metaMaskWallet',
+      'Rabby Wallet': 'rabbyWallet',
+    }[info?.name || label];
+    const src = info?.icon;
+    const icon =
+      typeof src === 'string' &&
+      src.length < 100000 &&
+      /^data:image\/(?:png|webp|jpeg|svg\+xml)(?:;[^,]*)?,/i.test(src)
+        ? src
+        : typeof fallback === 'string'
+          ? '/wallets/' + fallback + '.svg'
+          : null;
     pickerStore.set({
       ...screen,
-      choices: [...screen.choices, { label, action, address, icon: safe ? icon : null }],
+      choices: [...screen.choices, { label, action, address, wallet: !!provider, icon }],
     });
   }
   function showWallets(message) {
@@ -63,17 +80,12 @@ const Wallets = (() => {
       'Connect wallet',
       message ||
         (list.length
-          ? 'Choose a wallet installed in this browser.'
-          : 'No wallets detected. Enable a browser wallet for this site and try again.'),
+          ? ''
+          : 'No wallets detected. Enable a wallet extension or open Vess in your wallet’s browser.'),
     );
     list.forEach(([provider, name], i) => {
       const duplicate = list.some(([other, label]) => other !== provider && name === label);
-      choice(
-        duplicate ? name + ' · ' + (i + 1) : name,
-        () => request(provider, name),
-        false,
-        [...announced.values()].find((x) => x.provider === provider)?.icon,
-      );
+      choice(duplicate ? name + ' · ' + (i + 1) : name, () => request(provider, name), false, provider);
     });
     if (!list.length) choice('Check again', discover);
   }
@@ -102,6 +114,7 @@ const Wallets = (() => {
     pending = null;
     dialog.close();
     done?.resolve();
+    if (!session) void resume();
   }
   function open() {
     if (pending) return pending.promise;
@@ -124,17 +137,11 @@ const Wallets = (() => {
   const addresses = (values) => [...new Set(values.filter(ethers.isAddress).map((a) => ethers.getAddress(a)))];
   function chooseAccount(provider, name, accounts, manual = false) {
     page = 'accounts';
-    heading(
-      name,
-      manual
-        ? 'Switch accounts in your wallet, then refresh this list.'
-        : 'Choose an account to connect. Only accounts shared by this wallet appear here.',
-    );
+    heading(name, manual ? 'Switch accounts in your wallet, then refresh this list.' : 'Choose an account');
     for (const address of accounts) choice(address, () => request(provider, name, 'select', address), true);
     choice(manual ? 'Refresh accounts' : 'Choose another account', () =>
       request(provider, name, manual ? 'refresh' : 'permissions'),
     );
-    choice('Back to wallets', () => showWallets());
   }
 
   async function request(provider, name, mode = 'connect', selected) {
@@ -203,7 +210,7 @@ const Wallets = (() => {
       accountsChanged(values) {
         if (session !== current) return;
         const next = addresses(values);
-        if (!next.length) return clear();
+        if (!next.length) return pause();
         const changed = next[0] !== current.accounts[0] || !next.includes(terminalState.account);
         current.accounts = next;
         if (changed && terminalState.account !== next[0]) {
@@ -217,7 +224,7 @@ const Wallets = (() => {
         void loadPositions();
       },
       disconnect() {
-        if (session === current) clear();
+        if (session === current) pause();
       },
     };
     for (const [event, listener] of Object.entries(current.handlers)) provider.on?.(event, listener);
@@ -229,20 +236,36 @@ const Wallets = (() => {
     return entry ? 'name:' + entry.name : 'legacy:' + legacyName(provider);
   }
   function remember(provider, owner) {
+    const saved = owner && JSON.stringify({ key: walletKey(provider), owner });
+    try {
+      if (saved) localStorage.setItem('vess-wallet', saved);
+      else localStorage.removeItem('vess-wallet');
+    } catch {
+      if (saved) {
+        try {
+          sessionStorage.setItem('vess-wallet', saved);
+        } catch {
+          /* Storage is optional. */
+        }
+        return;
+      }
+    }
     try {
       sessionStorage.removeItem('vess-wallet');
-      if (owner && $('rememberWallet').checked) {
-        sessionStorage.setItem('vess-wallet', JSON.stringify({ key: walletKey(provider), owner }));
-      }
     } catch {
-      /* Storage is optional. */
+      /* Old tab-only preference. */
     }
   }
   function resume() {
     if (FORK || pending || session || terminalState.account || stopRestore) return;
     let saved;
     try {
-      saved = JSON.parse(sessionStorage.getItem('vess-wallet'));
+      saved = localStorage.getItem('vess-wallet');
+    } catch {
+      /* Try tab storage. */
+    }
+    try {
+      saved = JSON.parse(saved || sessionStorage.getItem('vess-wallet'));
     } catch {
       return;
     }
@@ -260,10 +283,13 @@ const Wallets = (() => {
     let timer,
       candidate,
       attempt = 0,
-      stopped = false;
+      stopped = false,
+      readId = 0;
     function stop() {
       stopped = true;
       clearTimeout(timer);
+      candidate?.removeListener?.('accountsChanged', retry);
+      candidate?.removeListener?.('connect', retry);
       window.removeEventListener('eip6963:announceProvider', onInjection);
       window.removeEventListener('ethereum#initialized', onInjection);
       stopRestore = null;
@@ -276,27 +302,32 @@ const Wallets = (() => {
     }
     async function retry() {
       if (stopped) return;
+      const id = ++readId;
+      clearTimeout(timer);
       const provider = match();
       if (provider) {
-        if (!candidate) attempt = 0;
-        candidate = provider;
+        if (!candidate) {
+          attempt = 0;
+          candidate = provider;
+          candidate.on?.('accountsChanged', retry);
+          candidate.on?.('connect', retry);
+        }
         let accounts = [];
         try {
           accounts = addresses(await provider.request({ method: 'eth_accounts' }));
         } catch {
           /* The provider may still be initializing. Never request permission here. */
         }
-        if (stopped || match() !== provider) return;
+        if (stopped || id !== readId || match() !== provider) return;
         if (accounts.includes(owner)) {
           stop();
-          $('rememberWallet').checked = true;
+          remember(provider, owner);
           bind(provider, accounts);
           setWalletAccount(owner);
           return;
         }
       }
       if (attempt < delays.length) timer = setTimeout(retry, delays[attempt++]);
-      else if (candidate) stop();
     }
     stopRestore = stop;
     window.addEventListener('eip6963:announceProvider', onInjection);
@@ -305,12 +336,20 @@ const Wallets = (() => {
   }
   function clear() {
     stopRestore?.();
-    remember(null, null);
     const provider = unbind();
     setWalletAccount(null);
     return provider;
   }
+  // A lock or dropped connection ends access, but the user can unlock the same wallet later.
+  function pause() {
+    clear();
+    void resume();
+  }
+  window.addEventListener('storage', (event) => {
+    if (event.key === 'vess-wallet' && event.newValue === null) clear();
+  });
   async function disconnect() {
+    remember(null, null);
     const provider = clear();
     log('Wallet disconnected.');
     try {
@@ -358,6 +397,8 @@ function renderWalletIdentity(owner) {
   $('hWallet').title = owner || '';
   $('homeView').classList.toggle('has-wallet', !!owner);
   $('hIdeas').hidden = true;
+  $('hRewards').hidden = true;
+  $('hRewards').replaceChildren();
   $('hMatches').replaceChildren();
   $('hRefresh').hidden = !owner;
   $('hRefresh').disabled = false;
@@ -377,11 +418,13 @@ async function refreshWalletView(refresh) {
 function setWalletAccount(owner) {
   if (terminalState.account && terminalState.account !== owner) features.clearTradingKeys?.(terminalState.account);
   ++terminalState.walletRevision;
+  document.querySelectorAll('.choice-menu:popover-open').forEach((menu) => menu.hidePopover());
   terminalState.account = owner;
   renderWalletIdentity(owner);
   features.renderKeyControls?.();
   terminalState.walletChainId = null;
   terminalState.positions = [];
+  terminalState.borrowKey = null;
   if (typeof terminalState.deposits !== 'undefined') terminalState.deposits = [];
   if (typeof ptS !== 'undefined') {
     ptS.positions = [];

@@ -1,3 +1,4 @@
+import { setPicker, tokenChoice, networkChoice } from './picker.js';
 import { ethers } from 'ethers';
 import { Funding, fund, trackFundingTransaction } from './funding.js';
 import { OPTV } from './optvenues.js';
@@ -6,7 +7,7 @@ import { FORK, chainLabel, esc, money, switchChain, log } from './app.js';
 import { terminalState } from './state.js';
 import { deriveSession, deriveReady } from './options.js';
 import { HL } from './hl.js';
-import { withRpc, reviewAction } from './runtime.js';
+import { withRpc, reviewAction, mapBounded, deadline } from './runtime.js';
 import { HL_BRIDGE } from './perps.js';
 import { chainOf, isNative, loadTokens, sw, supportedChains, lifi } from './swap.js';
 import { $, features } from './shared.js';
@@ -217,7 +218,7 @@ function wdMessage(text, bad = false) {
 }
 function wdLock(locked) {
   wd.locked = locked;
-  for (const el of $('wdForm').querySelectorAll('select,input')) el.disabled = locked;
+  for (const el of $('wdForm').querySelectorAll('button.sel, input:not([type=search])')) el.disabled = locked;
   $('wdGo').disabled = $('wdClose').disabled = $('wdStop').disabled = locked;
 }
 function wdReset() {
@@ -257,7 +258,8 @@ async function wdTokens() {
   const id = Number($('wdChain').value),
     seq = ++wd.seq;
   wd.tokens = [];
-  $('wdToken').replaceChildren();
+  $('wdToken').textContent = 'Choose token';
+  $('wdToken').disabled = true;
   wdReset();
   $('wdGo').disabled = true;
   wdMessage('Loading destination tokens…');
@@ -279,22 +281,12 @@ async function wdTokens() {
       wd.tokens = [source, ...wd.tokens.filter((t) => !Funding.matches(t.address, source.address))];
     }
     if (!wd.tokens.length) throw Error('No tokens available. Choose another network.');
-    $('wdToken').replaceChildren(
-      ...wd.tokens.map(
-        (t, i) =>
-          new Option(
-            t.symbol +
-              (isNative(t)
-                ? ' · native'
-                : ' · ' +
-                  t.address.slice(0, 6) +
-                  '…' +
-                  t.address.slice(-4) +
-                  (t !== source && t.verificationStatus !== 'verified' ? ' · unverified' : '')),
-            i,
-          ),
-      ),
+    setPicker(
+      $('wdToken'),
+      wd.tokens.map((t, i) => tokenChoice(t, i, t === source || t.verificationStatus === 'verified')),
+      0,
     );
+    $('wdToken').disabled = false;
     wdReset();
     $('wdGo').disabled = false;
   } catch (e) {
@@ -332,9 +324,15 @@ async function openWithdrawal(venue, sources = []) {
   $('wdSubRow').hidden = venue === 'hl' || (venue === 'wallet' && sources.length === 1);
   $('wdSubRow').querySelector('label').textContent = venue === 'derive' ? 'Derive subaccount' : 'Wallet token';
   $('wdFeeRow').hidden = venue !== 'derive';
-  $('wdSub').replaceChildren(...sources.map((t, i) => new Option(t.symbol, i)));
+  if (sources.length)
+    setPicker(
+      $('wdSub'),
+      sources.map((t, i) => tokenChoice(t, i, true)),
+      0,
+    );
   $('wdAmount').value = '';
-  $('wdToken').replaceChildren();
+  $('wdToken').textContent = 'Choose token';
+  $('wdToken').disabled = true;
   $('wdChain').replaceChildren();
   wdReset();
   wdLock(true);
@@ -348,11 +346,39 @@ async function openWithdrawal(venue, sources = []) {
       if (seq !== wd.seq) return;
       if (!Funding.matches(result.wallet, owner) || !result.subaccount_ids?.length)
         throw Error('No Derive subaccounts found for this wallet.');
-      $('wdSub').replaceChildren(...result.subaccount_ids.map((id) => new Option('Subaccount ' + id, id)));
+      const choices = result.subaccount_ids.map((id) => ({ value: id, label: 'Subaccount ' + id }));
+      setPicker($('wdSub'), choices, choices[0].value);
+      // Public margin data only. Withdrawal review still verifies spendable USDC separately.
+      const revision = terminalState.walletRevision;
+      void mapBounded(choices, 4, async (c) => {
+        const sub = await deadline(
+          OPTV.deriveCall('public/margin_watch', { subaccount_id: c.value }),
+          5000,
+          'Balance unavailable',
+        ).catch(() => null);
+        if (!Array.isArray(sub?.collaterals)) return;
+        const amount = sub.collaterals.find((t) => t.asset_name === 'USDC')?.amount ?? '0';
+        if (sub?.subaccount_id === c.value && /^-?\d+(?:\.\d+)?$/.test(amount)) {
+          c.hint = amount + ' USDC';
+          if (+amount > 0) c.rank = +amount;
+        }
+      }).then(() => {
+        if (
+          revision === terminalState.walletRevision &&
+          wd.venue === 'derive' &&
+          $('wdDialog').open &&
+          wd.sources === sources
+        )
+          setPicker($('wdSub'), choices, $('wdSub').value);
+      });
     }
     const chains = sw.chains.filter((c) => c.chainType === 'EVM' && c.diamondAddress && c.id !== 1337);
-    $('wdChain').replaceChildren(...chains.map((c) => new Option(c.name, c.id)));
-    $('wdChain').value = String(venue === 'wallet' && wdSource().chainId !== 8453 ? 8453 : wdSource().chainId);
+    if (!chains.length) throw Error('No destination networks available.');
+    setPicker(
+      $('wdChain'),
+      chains.map(networkChoice),
+      venue === 'wallet' && wdSource().chainId !== 8453 ? 8453 : wdSource().chainId,
+    );
     wdLock(false);
     await wdTokens();
   } catch (e) {
