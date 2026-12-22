@@ -20,6 +20,7 @@ import { validateMarket } from './safety.js';
 import { withRpc, reviewAction } from './runtime.js';
 import { reviewBorrow, POOL, FORK, ERC20, log, chainLabel, esc, money, levMarket } from './app.js';
 import { walletProvider, signer, connect } from './wallet.js';
+import { prepareBatch, flushBatch } from './transactions.js';
 import { terminalState } from './state.js';
 import { HL } from './hl.js';
 import { deriveSession } from './options.js';
@@ -244,16 +245,27 @@ const Funding = (() => {
       }
       const allowance = await token.allowance(owner, router);
       if (allowance < n) {
-        for (const value of allowance ? [0n, n] : [n]) {
-          progress(
-            value
-              ? 'Approve the exact input amount in your wallet.'
-              : 'Reset the existing token allowance in your wallet.',
-          );
-          await checkOwner(plan);
-          fresh();
-          await (await token.approve(router, value)).wait();
-        }
+        const calls = (allowance ? [0n, n] : [n]).map((value) => ({
+          label: (value ? 'Approve ' : 'Reset approval for ') + source.symbol,
+          s,
+          tx: {
+            to: source.address,
+            data: token.interface.encodeFunctionData('approve', [router, value]),
+            value: 0n,
+          },
+        }));
+        calls.push({ label: 'Transfer ' + source.symbol, s, tx });
+        const batch = {
+          owner,
+          chain: source.chainId,
+          provider: walletProvider(),
+          revision: terminalState.walletRevision,
+          expiresAt: quote.at + 90000,
+          calls,
+        };
+        await prepareBatch(batch);
+        progress('Confirm the reviewed transfer in your wallet.');
+        return { hash: await flushBatch('Transfer ' + source.symbol, batch) };
       }
     } else if ((await s.provider.getBalance(owner)) <= n) throw Error('Leave enough native currency for gas.');
     progress('Confirm the reviewed transfer in your wallet.');

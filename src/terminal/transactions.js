@@ -2,12 +2,15 @@ import { ethers } from 'ethers';
 import { walletProvider } from './wallet.js';
 import { terminalState } from './state.js';
 import { same, FORK, log, sendTx, recordTransaction } from './app.js';
-import { deadline, userError, timing } from './runtime.js';
+import { delegated, batchTransaction, bundler, prepareOperation, sendOperation } from './smartAccount.js';
+import { deadline, userError, timing, reviewAction } from './runtime.js';
 
 // Build the complete plan before the first signature, including on non-atomic wallets.
 
 async function checkWallet(plan) {
   plan.signal?.throwIfAborted();
+  if (plan.delegated && !(await deadline(delegated(plan), 4000, 'Cannot verify wallet delegation.')))
+    throw Error('Wallet delegation changed. Review the action again.');
   if (plan.expiresAt && Date.now() >= plan.expiresAt) throw Error('The quote expired. Request a fresh quote.');
   const provider = walletProvider();
   const [chain, accounts] = await Promise.all([
@@ -37,7 +40,18 @@ async function openBatch(chainId, signer) {
   };
   if (!plan.owner || !same(await signer.getAddress(), plan.owner))
     throw Error('Wallet changed. Review the action again.');
+  await prepareBatch(plan);
+  if (terminalState.batch) throw Error('Finish the previous action first.');
+  terminalState.batch = plan;
+}
+
+async function prepareBatch(plan) {
   await checkWallet(plan);
+  plan.delegated = await deadline(delegated(plan), 3500, 'Wallet code unavailable.').catch(() => false);
+  if (plan.delegated) {
+    plan.atomic = true;
+    return checkWallet(plan);
+  }
   const chain = ethers.toQuantity(plan.chain);
   try {
     const caps = await deadline(
@@ -47,22 +61,33 @@ async function openBatch(chainId, signer) {
     );
     const c = Object.entries(caps || {}).find(([id]) => Number(id) === plan.chain)?.[1];
     const capability = c?.atomic || c?.atomicBatch || caps?.['0x0']?.atomic || caps?.['0x0']?.atomicBatch;
+    plan.upgrade = capability?.status === 'ready';
     plan.atomic = ['supported', 'ready'].includes(capability?.status) || capability?.supported === true;
   } catch {
     /* Standard EIP-1193 wallets confirm individual calls. */
   }
   await checkWallet(plan);
-  if (terminalState.batch) throw Error('Finish the previous action first.');
-  terminalState.batch = plan;
-  log(plan.atomic ? 'Confirm this action once in your wallet.' : 'Your wallet confirms each step separately.');
 }
-async function flushBatch(what) {
-  const plan = terminalState.batch;
-  terminalState.batch = null;
+async function flushBatch(what, plan) {
+  if (!plan) {
+    plan = terminalState.batch;
+    terminalState.batch = null;
+  }
   if (!plan?.calls.length) throw Error('No calls to send.');
   const { calls, revision, owner, provider, chain, atomic } = plan;
   await checkWallet(plan);
+  if (calls.length === 1) return sendTx(what, calls[0].s, calls[0].tx, plan);
   if (!atomic) {
+    if (
+      !plan.reviewedSteps &&
+      !(await reviewAction(
+        'Separate transactions required',
+        'This wallet cannot bundle these steps on this network. Earlier steps can remain confirmed if you stop.\n\n' +
+          calls.map((c) => c.label).join(' → '),
+        'Continue with ' + calls.length + ' transactions',
+      ))
+    )
+      throw Error('Action cancelled.');
     const confirmed = [];
     let hash;
     for (const { label, s, tx } of calls) {
@@ -86,6 +111,49 @@ async function flushBatch(what) {
     }
     return hash;
   }
+  if (plan.delegated) {
+    const tx = batchTransaction(plan);
+    const url = import.meta.env?.VITE_BUNDLER_URL;
+    let prepared, rpc;
+    if (url) {
+      try {
+        rpc = bundler(url, chain);
+        prepared = await prepareOperation(plan, tx, rpc);
+      } catch {
+        log('Bundler preflight unavailable. Using one direct wallet transaction.');
+      }
+    }
+    const steps = calls
+      .map(
+        ({ label, tx }) =>
+          label + ' · ' + tx.to + (tx.value ? ' · ' + ethers.formatEther(tx.value) + ' native' : ''),
+      )
+      .join('\n');
+    const fee = prepared ? '\nMaximum gas cost: ' + ethers.formatEther(prepared.maxCost) + ' native' : '';
+    if (
+      !(await reviewAction(
+        what + ' · one ' + (prepared ? 'ERC-4337 operation' : 'wallet transaction'),
+        'Chain ' + chain + ' · ' + owner + '\n\n' + steps + fee,
+        'Continue to wallet',
+      ))
+    )
+      throw Error('Action cancelled.');
+    if (!prepared) return sendTx(what, calls[0].s, tx, plan);
+    const hash = await sendOperation(plan, prepared, rpc, checkWallet, timing.status);
+    recordTransaction(revision, what, hash);
+    log(what + ' confirmed ✓', 'ok');
+    return hash;
+  }
+  if (
+    plan.upgrade &&
+    !(await reviewAction(
+      'Enable wallet batching',
+      'Your wallet may ask to upgrade this address. A delegation can stay active after disconnecting. Check the permissions in your wallet before accepting.',
+      'Continue to wallet',
+    ))
+  )
+    throw Error('Action cancelled.');
+  await checkWallet(plan);
   log(what + ' · ' + calls.map((c) => c.label).join(' → ') + '. Confirm once in your wallet…');
   const result = await provider.request({
     method: 'wallet_sendCalls',
@@ -130,4 +198,4 @@ async function flushBatch(what) {
   throw Error(unknown);
 }
 
-export { checkWallet, openBatch, flushBatch };
+export { checkWallet, prepareBatch, openBatch, flushBatch };

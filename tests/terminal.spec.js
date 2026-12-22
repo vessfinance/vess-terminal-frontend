@@ -1017,6 +1017,58 @@ test('Borrow checks ETH plus WETH before asking the wallet for any approvals', a
   expect(await page.evaluate(() => BigInt(window.calls[0].value).toString())).toBe('450000000000000000');
   await expect(page.locator('#fundDialog')).toBeHidden();
 });
+test('Borrow waits for consent before a wallet upgrade and never retries a rejected batch', async ({ page }) => {
+  await borrowFixture(page);
+  await page.locator('#collateral').fill('0.7');
+  await page.evaluate(() => {
+    const read = window.borrowRpc;
+    window.borrowRpc = (method, params) => {
+      if (method === 'eth_getCode') return '0x';
+      if (method === 'wallet_getCapabilities') return { '0x1': { atomic: { status: 'ready' } } };
+      if (method === 'wallet_sendCalls') {
+        window.bundle = params[0];
+        throw Object.assign(Error('User rejected upgrade'), { code: 5750 });
+      }
+      return read(method, params);
+    };
+  });
+  await page.locator('#best .cta').click();
+  await expect(page.locator('#reviewTitle')).toHaveText('Enable wallet batching');
+  expect(await page.evaluate(() => window.bundle)).toBeUndefined();
+  await page.locator('#reviewAccept').click();
+  await expect.poll(() => page.evaluate(() => window.bundle?.calls.length)).toBe(4);
+  expect(await page.evaluate(() => window.bundle)).toMatchObject({
+    atomicRequired: true,
+    from: address,
+    chainId: '0x1',
+  });
+  await expect(page.locator('#best .cta')).toBeEnabled();
+  expect(
+    await page.evaluate(() => window.requests.filter(([, m]) => /send|sign/i.test(m)).map(([, m]) => m)),
+  ).toEqual(['wallet_sendCalls']);
+});
+
+test('Unknown wallet code cannot enable smart signing or start separate Borrow transactions silently', async ({
+  page,
+}) => {
+  await borrowFixture(page);
+  await page.locator('#collateral').fill('0.7');
+  await page.evaluate(() => {
+    const read = window.borrowRpc;
+    window.borrowRpc = (method, params) => {
+      if (method === 'eth_getCode')
+        return params[0].toLowerCase() === '0x' + '33'.repeat(20)
+          ? '0xef010063c0c19a282a1b52b07dd5a65b58948a07dae32b'
+          : '0xdeadbeef';
+      return read(method, params);
+    };
+  });
+  await page.locator('#best .cta').click();
+  await expect(page.locator('#reviewAccept')).toHaveText('Continue with 4 transactions');
+  await page.locator('#reviewDialog button[value=cancel]').click();
+  expect(await page.evaluate(() => window.requests.some(([, m]) => /send|sign/i.test(m)))).toBe(false);
+});
+
 test('A collateral transfer returns to the exact Borrow market for review without opening a loan', async ({
   page,
 }) => {

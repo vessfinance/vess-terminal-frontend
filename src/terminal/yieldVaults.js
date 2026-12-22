@@ -1,7 +1,7 @@
 import { Contract, formatUnits, parseUnits, ZeroAddress } from 'ethers';
 import { terminalState } from './state.js';
 import { signer, walletProvider } from './wallet.js';
-import { checkWallet } from './transactions.js';
+import { checkWallet, prepareBatch, flushBatch } from './transactions.js';
 import { sendTx, switchChain } from './app.js';
 import { withRpc, reviewAction } from './runtime.js';
 
@@ -194,15 +194,18 @@ export async function vaultAction(row, owner, action, text, signal) {
     const usd = deposit || action === 'claimAssets' || action === 'pendingDeposit';
     const value = formatUnits(amount, usd ? 6 : cfg.decimals) + ' ' + (usd ? 'USDC' : cfg.symbol);
     const approval = deposit && amount > b.allowance;
+    if (approval) await prepareBatch(plan);
     const details = [
       row.name + ' · ' + row.chain + ' · ' + value,
       'Wallet ' + owner,
       'Vault ' + cfg.address,
-      approval
-        ? 'Approve exactly ' +
-          value +
-          ' for this vault, then confirm the deposit. An approval can remain if the deposit fails.'
-        : '',
+      plan.atomic
+        ? 'Approve exactly ' + value + ' and deposit in one transaction.'
+        : approval
+          ? 'Approve exactly ' +
+            value +
+            ' for this vault, then confirm the deposit. An approval can remain if the deposit fails.'
+          : '',
       (deposit || withdraw) && !instant ? 'The curator sets the final price at settlement. Claim afterwards.' : '',
       deposit ? 'Funding can turn negative. Leveraged positions can lose principal.' : '',
     ].filter(Boolean);
@@ -211,23 +214,22 @@ export async function vaultAction(row, owner, action, text, signal) {
     const send = async (name, contract, method, params) => {
       signal.throwIfAborted();
       await checkWallet(plan);
-      return sendTx(
-        name,
-        s,
-        { to: contract.target, data: contract.interface.encodeFunctionData(method, params), value: 0n },
-        plan,
-      );
+      const tx = { to: contract.target, data: contract.interface.encodeFunctionData(method, params), value: 0n };
+      if (plan.atomic) return void plan.calls.push({ label: name, s, tx });
+      return sendTx(name, s, tx, plan);
     };
+    plan.calls = [];
     if (approval) await send('Approve USDC', b.token, 'approve', [cfg.address, amount]);
     const next = await read(cfg, owner, s);
     if (
       next.paused ||
       next.instant !== b.instant ||
-      (deposit && (!next.enabled || next.allowance < amount)) ||
+      (deposit && (!next.enabled || next.usdc < amount || (!plan.atomic && next.allowance < amount))) ||
       (!deposit && !withdraw && next[action] !== amount)
     )
       throw Error('Vault conditions changed. Refresh and review again.');
-    return await send(label, b.v, fn, args);
+    const hash = await send(label, b.v, fn, args);
+    return plan.atomic ? await flushBatch(label, plan) : hash;
   } finally {
     terminalState.busy = false;
   }

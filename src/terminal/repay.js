@@ -164,6 +164,7 @@ async function repayAave(r, s, me, target, close) {
     ))
   )
     throw Error('Repayment cancelled.');
+  terminalState.batch.reviewedSteps = true;
   await flushBatch('Repay with collateral');
   return true;
 }
@@ -248,6 +249,7 @@ async function runRepayment(r, s, e, helper, quotes, close) {
     ))
   )
     throw Error('Repayment cancelled.');
+  terminalState.batch.reviewedSteps = true;
   await flushBatch('Repay with collateral');
 }
 

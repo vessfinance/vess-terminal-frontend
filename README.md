@@ -17,6 +17,16 @@ Wallet icon fallbacks come from [RainbowKit](https://github.com/rainbow-me/rainb
 
 Normal use connects to **live protocols**. Transaction confirmations can move funds. Browser storage and pending transfer tracking are scoped to the original site and port. Keep the original tab available for any pending transfers. Never copy wallet secrets or private keys into frontend environment files.
 
+## One transaction from the connected address
+
+Multi-call actions on one chain check for an existing EIP-7702 delegation to [MetaMask EIP7702StatelessDeleGator v1.3.0](https://github.com/MetaMask/delegation-framework/tree/v1.3.0/src/EIP7702) at `0x63c0c19a282a1b52b07dd5a65b58948a07dae32b`. Vess verifies the runtime and sends one atomic call from the user to the same address. The user keeps their existing balances and pays gas. Vess never requests keys or a raw delegation signature.
+
+For other accounts, Vess requests [wallet-managed atomic execution](https://eips.ethereum.org/EIPS/eip-5792) if supported. A wallet advertising `ready` can prompt for an upgrade. Review the implementation in the wallet. Delegation persists until changed or revoked through the wallet. Unsupported accounts review separate steps before proceeding. Bridge settlement, later claims and exchange signatures remain independent.
+
+To use ERC-4337, set `VITE_BUNDLER_URL` in `.env.local` to a browser-accessible HTTPS RPC endpoint that supports EntryPoint v0.7 and delegated accounts. An optional `{chainId}` is replaced with the decimal chain ID. Restart or rebuild. The URL is public, so use no secrets. The bundler receives the address and proposed calls for estimation. A failed unsigned preflight falls back to direct execution. Once signing starts, Vess never resubmits automatically. Check wallet history and the operation hash before retrying an uncertain result.
+
+Run `npm run test:account` with Anvil installed. It forks Arbitrum using `ARB_FORK_URL` or the public endpoint, creates a disposable account and runs Aave and EntryPoint calls locally with a test bundler.
+
 ## Credit and portfolio
 
 - On **Credit → Lend**, select a market to update the deposit panel. **Merkl rewards** filters to active incentives matching the asset, network, deposit size and liquidity checks. Open a badge to see the reward token, estimate and campaign details. Eligibility varies. Rates and earnings use base APY.

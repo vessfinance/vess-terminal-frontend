@@ -143,6 +143,8 @@ moduleStub('runtime', {
   reviewAction: () => true,
 });
 moduleStub('transactions', {
+  prepareBatch: () => {},
+  flushBatch: () => assert.fail('Unexpected batch'),
   checkWallet: (plan) => {
     assert.equal(plan.chain, chain.id);
     assert.equal(plan.owner, owner);

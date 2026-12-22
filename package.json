@@ -11,6 +11,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "playwright test",
+    "test:account": "node tests/account.fork.mjs",
     "test:fork": "node --experimental-test-module-mocks tests/protocols.fork.mjs"
   },
   "dependencies": {
