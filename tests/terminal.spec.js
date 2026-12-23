@@ -478,6 +478,70 @@ test('Yield stays in Vess through vault details, filters, market details and por
   await expect(y).toContainText('Managed vaults');
   await expect(y.locator('a[href^="http"]')).toHaveCount(0);
 });
+test('Yield Stats combines vaults with self-custody and keeps working when a source is down', async ({ page }) => {
+  const updatedAt = Date.now();
+  const expiry = Math.floor(updatedAt / 1000) + 30 * 86400;
+  const forward = { underlying: 'ETH', expiry, side: 'long', units: 1, notional: 2000 };
+  await page.route('**/api/yield/lockstep', (route) =>
+    route.fulfill({
+      json: {
+        vaults: {
+          updatedAt,
+          rows: [
+            {
+              slug: 'orchard',
+              name: 'Orchard',
+              chain: 'Arbitrum',
+              nav: 1000,
+              price: 1,
+              // two strikes on one expiry are one position
+              forwards: [forward, forward],
+              margin: [{ account: '42' }],
+              contracts: [
+                { label: 'Vault Safe, Ethereum', address: '0x' + '1'.repeat(40), chain: 'ethereum' },
+                { label: 'Vault Safe, Arbitrum', address: '0x' + '2'.repeat(40), chain: 'arbitrum' },
+              ],
+            },
+          ],
+        },
+        markets: null,
+      },
+    }),
+  );
+  const self = { venue: 'derive', side: 'short', expiry, deposit: 500, openedDay: updatedAt, auto: false };
+  let stats = {
+    updatedAt,
+    since: updatedAt,
+    positions: { total: 5, open: 3 },
+    deposits: { total: 9000, open: 4000 },
+    open: [{ ...self, asset: 'BTC', units: 0.1, notional: 6000 }],
+    apyHistory: [],
+  };
+  await page.route('**/api/yield/stats', (route) => route.fulfill({ json: { stats, volume: null } }));
+  await page.goto('/#yield');
+  await page.locator('.y-nav').getByRole('link', { name: 'Stats' }).click();
+  await expect(page).toHaveURL(/#yield\/stats$/);
+  const y = page.locator('.yield-page');
+  await expect(y.locator('.y-under > div > strong')).toHaveText('$5,000');
+  const rows = y.locator('.y-table tbody tr');
+  await expect(rows).toHaveCount(2);
+  await expect(y).toContainText('2 more self-custody positions');
+  await expect(y).toContainText('Derive volume is unavailable');
+  await expect(y).toContainText('Market data is unavailable');
+  await y.getByRole('button', { name: 'Size' }).click();
+  await expect(rows.first()).toContainText('ETH');
+  await y.getByRole('button', { name: 'Size' }).click();
+  await expect(rows.first()).toContainText('BTC');
+  await expect(y.getByRole('link', { name: 'Safe on Arbitrum' })).toHaveAttribute('href', /arbiscan.*2222/);
+  for (const width of [320, 390, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 800 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+  stats = null;
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect(y).toContainText('Self-custody positions are missing');
+  await expect(y.locator('.y-under > div > strong')).toHaveText('$1,000');
+});
 test('Yield handles a missing feed and recovers from an outage', async ({ page }) => {
   let offline = true;
   await page.route('**/api/yield/lockstep', (route) =>
