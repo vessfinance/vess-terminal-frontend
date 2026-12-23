@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { accountStore } from '../terminal/stores.js';
 import { Explore, MarketDetail, DerivePositions } from './yield/Markets.jsx';
+import { Stats } from './yield/Stats.jsx';
 import { Vaults, VaultDetail, Holding } from './yield/Vaults.jsx';
 import '../styles/yield.css';
 
@@ -95,6 +96,7 @@ export default function Yield({ hash, terminal }) {
           {[
             ['vaults', 'Vaults'],
             ['explore', 'Explore'],
+            ['stats', 'Stats'],
             ['portfolio', 'Portfolio'],
             ['guide', 'How it works'],
           ].map(([key, label]) => (
@@ -113,6 +115,8 @@ export default function Yield({ hash, terminal }) {
       </div>
       {section === 'guide' ? (
         <Guide />
+      ) : section === 'stats' ? (
+        <Stats feed={data} feedLoading={loading} refresh={refresh} />
       ) : section === 'portfolio' ? (
         <>
           <h1>Portfolio</h1>
