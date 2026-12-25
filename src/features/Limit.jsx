@@ -10,7 +10,7 @@ const percent = (x) => +(Math.abs(x) * 100).toFixed(1) + '%';
 export function LimitPrice({ actions }) {
   const s = useStore(limitStore);
   if (!s) return null;
-  const { better, market } = s;
+  const { market } = s;
   return (
     <>
       <div className="sw-leg sw-price">
@@ -34,30 +34,57 @@ export function LimitPrice({ actions }) {
           ))}
         </div>
       </div>
-      <div className="sw-days">
-        <span className="caption">Good for</span>
-        <div className="words" role="group" aria-label="Good for">
-          {[
-            [1, '1 day'],
-            [7, '7 days'],
-            [30, '30 days'],
-            [90, '90 days'],
-          ].map(([d, text]) => (
-            <button type="button" key={d} aria-pressed={s.days === d} onClick={() => actions?.days(d)}>
-              {text}
-            </button>
-          ))}
+      {s.error && <p className="why caution">{s.error}</p>}
+    </>
+  );
+}
+
+// The same place as the best route of a swap: what this order does.
+export function LimitDetails({ actions }) {
+  const s = useStore(limitStore);
+  if (!s) return null;
+  const { better } = s;
+  return (
+    <>
+      <h3>Your order</h3>
+      <dl>
+        <div>
+          <dt>Good for</dt>
+          <dd className="words" role="group" aria-label="Good for">
+            {[
+              [1, '1 day'],
+              [7, '7 days'],
+              [30, '30 days'],
+              [90, '90 days'],
+            ].map(([d, text]) => (
+              <button
+                type="button"
+                key={d}
+                aria-label={text}
+                aria-pressed={s.days === d}
+                onClick={() => actions?.days(d)}
+              >
+                {d}d
+              </button>
+            ))}
+          </dd>
         </div>
-      </div>
-      <p className={'why' + (s.error || better < -0.005 ? ' caution' : '')}>
-        {s.error ||
-          (better < -0.005
-            ? 'That is ' + percent(better) + ' worse than swapping now.'
-            : better > 0.0005
-              ? percent(better) +
-                ' better than now. Whoever fills it pays a fee, so the market has to go a little past your price.'
-              : 'Pick a better price than now, and it waits for it.')}
-      </p>
+        <div>
+          <dt>Against the price now</dt>
+          <dd className={better < -0.005 ? 'caution' : ''}>
+            {better > 0.0005
+              ? percent(better) + ' better'
+              : better < -0.0005
+                ? percent(better) + ' worse'
+                : 'The same'}
+          </dd>
+        </div>
+        <div>
+          <dt>Placing it</dt>
+          <dd>Free</dd>
+        </div>
+      </dl>
+      <p className="muted">Whoever fills it takes a fee, so the market has to go a little past your price.</p>
     </>
   );
 }

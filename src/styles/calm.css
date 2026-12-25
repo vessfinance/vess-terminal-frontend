@@ -747,8 +747,8 @@ select.inline {
 }
 .sw-slip {
   position: absolute;
-  top: 44px;
-  right: -12px;
+  top: 48px;
+  right: 0;
   z-index: 5;
   display: grid;
   width: 150px;
@@ -2114,17 +2114,38 @@ button.line[aria-pressed='true'] > :last-child {
   margin-bottom: 12px;
 }
 .sw-price {
-  margin-top: 10px;
+  margin-top: 6px;
+}
+.sw-price .sw-sub {
+  justify-content: flex-start;
+  gap: 22px;
+}
+.sw-side {
+  position: relative;
+}
+.sw-side > .text {
+  position: absolute;
+  top: 0;
+  right: 0;
+  min-height: 48px;
+}
+.sw-limit .words {
+  display: flex;
+  gap: 16px;
+  margin: 0;
+}
+.sw-limit .words button {
+  min-height: 0;
+}
+.sw-limit dl + p {
+  margin: 14px 0 0;
+}
+.sw-limit h3:not(:first-child) {
+  margin-top: 26px;
+  margin-bottom: 0;
 }
 .sw-price .sw-row {
   align-items: center;
-}
-.sw-days {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 20px;
-  margin-top: 16px;
 }
 #swLimitBox .why {
   margin: 8px 0 0;

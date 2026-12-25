@@ -1,5 +1,5 @@
 import { Amount } from '../components/ui.jsx';
-import { LimitOrders, LimitPrice } from './Limit.jsx';
+import { LimitDetails, LimitOrders, LimitPrice } from './Limit.jsx';
 
 // The swap module fills these elements by id, so keep the ids stable.
 export default function Swap({ view, actions }) {
@@ -14,17 +14,6 @@ export default function Swap({ view, actions }) {
               </button>
               <button type="button" data-m="limit" aria-pressed="false">
                 Limit order
-              </button>
-            </div>
-            <button type="button" className="text" id="swSlipBtn" aria-controls="swSlip">
-              Slippage 0.5%
-            </button>
-            <div className="sw-slip" id="swSlip" hidden>
-              <button type="button" data-s="0.001">
-                0.1%
-              </button>
-              <button type="button" data-s="0.005">
-                0.5%
               </button>
             </div>
           </div>
@@ -81,8 +70,22 @@ export default function Swap({ view, actions }) {
             Enter an amount
           </button>
         </section>
-        <aside className="sw-route" id="swRoute" aria-live="polite"></aside>
-        <aside className="sw-route" id="swOrders" hidden>
+        <aside className="sw-side">
+          <button type="button" className="text" id="swSlipBtn" aria-controls="swSlip">
+            Slippage 0.5%
+          </button>
+          <div className="sw-slip" id="swSlip" hidden>
+            <button type="button" data-s="0.001">
+              0.1%
+            </button>
+            <button type="button" data-s="0.005">
+              0.5%
+            </button>
+          </div>
+          <div className="sw-route" id="swRoute" aria-live="polite"></div>
+        </aside>
+        <aside className="sw-route sw-limit" id="swOrders" hidden>
+          <LimitDetails actions={actions} />
           <LimitOrders actions={actions} />
         </aside>
       </div>

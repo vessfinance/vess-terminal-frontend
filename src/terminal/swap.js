@@ -379,7 +379,7 @@ async function renderSwap() {
     .querySelectorAll('#swMode button')
     .forEach((b) => b.setAttribute('aria-pressed', String((b.dataset.m === 'limit') === waits)));
   $('swLimitBox').hidden = $('swOrders').hidden = !waits;
-  $('swRoute').hidden = $('swSlipBtn').hidden = waits;
+  $('swRoute').parentElement.hidden = waits;
   const order = waits ? renderLimit() : null;
   if (waits) {
     $('swOut').textContent = order.out ? fmtAmt(order.out) : '0';
@@ -442,8 +442,8 @@ async function showBalances(f, t, amt, go) {
   const owner = terminalState.account;
   const [fb, tb] = await Promise.all([balanceOf('from'), balanceOf('to')]);
   if (owner !== terminalState.account || f !== sw.from.token || t !== sw.to.token) return;
-  $('swFromBal').textContent = fb != null ? `Balance ${quantity(fb)}` : '';
-  $('swToBal').textContent = tb != null ? `Balance ${quantity(tb)}` : '';
+  $('swFromBal').textContent = fb != null ? `Balance ${fmtAmt(+fb)}` : '';
+  $('swToBal').textContent = tb != null ? `Balance ${fmtAmt(+tb)}` : '';
   $('swMax').hidden = fb == null;
   if (terminalState.account && fb != null && amt > +fb + 1e-12 && !terminalState.busy) {
     go.disabled = true;

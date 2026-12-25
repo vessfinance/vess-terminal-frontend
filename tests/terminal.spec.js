@@ -2255,7 +2255,7 @@ test('A limit order signs exactly what is on screen, and a changed one is refuse
   await expect(price).toHaveValue('1800');
   await price.fill('1600');
   await expect(page.locator('#swOut')).toHaveText('0.6250');
-  await expect(box).toContainText('20% better than now');
+  await expect(page.locator('#swOrders')).toContainText('20% better');
   // Someone else as the receiver, or a smaller amount, never reaches the wallet.
   for (const change of [{ receiver: '0x' + '99'.repeat(20) }, { takingAmount: '1' }, { interaction: '0x' }]) {
     twist = change;
