@@ -1,20 +1,26 @@
 import { ethers } from 'ethers';
 import { MARKET_TARGETS, TENOR_DEPLOYMENTS, TENOR_ABI } from './contracts.js';
 import { same } from './app.js';
+import { contractsOf, targetOf } from './lenders.js';
 
 // Fail closed before requesting any wallet signature, including for approvals in a bundle.
 function requireTerms(valid, venue) {
   if (!valid) throw Error(venue + ' returned an unrecognized contract or changed terms. No transaction sent.');
 }
-function validateMarket({ chainId, tx, asset, collateral, protocol }) {
-  const target = tx.kind === 'aave' ? tx.pool : tx.kind === 'morpho' ? tx.morpho : tx.vault;
-  requireTerms(target && MARKET_TARGETS[chainId + ':' + tx.kind]?.includes(target.toLowerCase()), protocol);
+// Contracts checked before this build shipped. Anything else is neither listed nor sent to.
+function isPinned({ chainId, tx }) {
+  const known = MARKET_TARGETS[chainId + ':' + tx.kind];
+  return !!known && !!targetOf(tx) && contractsOf(tx).every((x) => known.includes(x.toLowerCase()));
+}
+function validateMarket(market) {
+  const { tx, asset, collateral, protocol } = market;
+  requireTerms(isPinned(market), protocol);
   if (tx.kind === 'morpho') {
     const mp = tx.marketParams;
     requireTerms(same(mp.loanToken, asset.address) && same(mp.collateralToken, collateral.address), protocol);
   }
 }
-function validateKyber(route, build, input, output, amount, owner) {
+function validateKyber(route, build, input, output, amount, owner, slip = 50) {
   const router = '0x6131B5fae19EA4f9D964eAc0408E4408b66337b5';
   const abi = new ethers.Interface([
     'function swap((address,address,bytes,(address,address,address[],uint256[],address[],uint256[],address,uint256,uint256,uint256,bytes),bytes))',
@@ -25,7 +31,7 @@ function validateKyber(route, build, input, output, amount, owner) {
       same(route.tokenOut, output) &&
       BigInt(route.amountIn) === BigInt(amount) &&
       BigInt(build.amountOut) > 0n &&
-      BigInt(build.transactionValue || 0) === 0n &&
+      BigInt(build.transactionValue || 0) === (/^0xe{40}$/i.test(input) ? BigInt(amount) : 0n) &&
       build.data.startsWith('0xe21fd0e9'),
     'Kyber',
   );
@@ -35,7 +41,7 @@ function validateKyber(route, build, input, output, amount, owner) {
       same(desc[1], output) &&
       same(desc[6], owner) &&
       desc[7] === BigInt(amount) &&
-      desc[8] >= (BigInt(build.amountOut) * 995n) / 1000n &&
+      desc[8] >= (BigInt(build.amountOut) * BigInt(10000 - slip)) / 10000n &&
       desc[10] === '0x',
     'Kyber',
   );
@@ -208,4 +214,4 @@ function validateTenor(p, request, action, market) {
   check(main && operation);
 }
 
-export { requireTerms, validateMarket, validateKyber, validateTenor, validatePendle };
+export { requireTerms, isPinned, validateMarket, validateKyber, validateTenor, validatePendle };

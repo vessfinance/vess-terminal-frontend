@@ -1,0 +1,409 @@
+import { useState } from 'react';
+import { Amount, Examples, Facts, Go, Result, setAmount } from '../../components/ui.jsx';
+import { dollars } from '../../terminal/format.js';
+import { amount, cents, chanceAbove, day, price } from './common.js';
+import Chart from './Chart.jsx';
+import Positions from './Positions.jsx';
+
+function Pick({ label, items, value, onPick }) {
+  return (
+    <div className="pick" role="group" aria-label={label}>
+      <span>{label}</span>
+      <div>
+        {items.map(([key, title, small]) => (
+          <button type="button" key={key} aria-pressed={key === value} onClick={() => onPick(key)}>
+            {title}
+            <small>{small}</small>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+function Title({ children }) {
+  return (
+    <div className="part-head">
+      <h2>{children}</h2>
+      <a className="text" href="#options/ladder">
+        All options
+      </a>
+    </div>
+  );
+}
+function Waiting({ s, act, text }) {
+  return (
+    <>
+      <Title>{s.under} options</Title>
+      <p className="why" role="status">
+        {s.error || (s.loading ? 'Loading options.' : text)}
+      </p>
+    </>
+  );
+}
+// A round number close to what is likely, so the slider starts somewhere sensible.
+const stepOf = (spot) =>
+  10 ** (Math.floor(Math.log10(spot)) - 2) * (spot / 10 ** Math.floor(Math.log10(spot)) > 4 ? 5 : 1);
+const sizeText = (n) => amount(n);
+
+export function Buy({ s, act }) {
+  const [target, setTarget] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const put = s.mode === 'down',
+    side = put ? -1 : 1;
+  if (!s.ready)
+    return (
+      <>
+        <Waiting s={s} act={act} text={'Nobody is selling ' + s.under + ' options right now.'} />
+        <Positions s={s} act={act} />
+      </>
+    );
+  const { under, spot, strike, size, cost, breakeven, swing } = s;
+  const step = stepOf(spot),
+    ends = day(s.exp);
+  const likely = spot * (1 + side * 1.05 * swing),
+    beyond = breakeven + (breakeven - spot) * 0.5;
+  const auto = Math.round((put ? Math.min(likely, beyond) : Math.max(likely, beyond)) / step) * step;
+  const top = target?.key === under + s.exp ? target.value : Math.max(step, auto);
+  const back = Math.max(0, side * (top - strike)) * size;
+  const above = chanceAbove(spot, breakeven, s.iv * Math.sqrt(s.left / 365));
+  const chance = above == null ? null : Math.round((put ? 1 - above : above) * 100);
+  const free = s.derive?.known ? Math.max(0, ...Object.values(s.derive.free), 0) : null;
+  const poor = free != null && s.amount > free;
+  const small = s.amount > 0 && !(size > 0 && cost >= s.least - 1e-9);
+  const run = async (task) => {
+    setNotice(null);
+    const r = await task();
+    if (r) setNotice(r);
+  };
+  const text = notice?.error
+    ? notice.error
+    : notice?.ok && notice.text !== undefined
+      ? 'Done. It is in your positions.'
+      : !(s.amount > 0)
+        ? 'Enter an amount.'
+        : small
+          ? `The smallest order here costs about ${cents(s.least)}.`
+          : !s.owner
+            ? null
+            : poor
+              ? free > 0
+                ? `You have ${amount(Math.floor(free * 100) / 100)} USDC on Derive.`
+                : 'Options are bought with USDC in your Derive account.'
+              : !s.setUp
+                ? 'One signature first, so Vess can place your option orders for 7 days. It can never withdraw.'
+                : !s.enough
+                  ? `Only ${sizeText(s.offered)} ${under} is for sale at this price. You pay for what fills.`
+                  : null;
+  return (
+    <>
+      <Title>
+        {under} {put ? 'below' : 'above'} {price(strike)} by {ends}
+      </Title>
+      <p className="why">
+        {under} is at {price(spot)}.{size > 0 && ` You get a ${sizeText(size)} ${under} ${put ? 'put' : 'call'}.`}
+      </p>
+      <div className="picks">
+        <Pick
+          label={put ? 'Below' : 'Above'}
+          value={strike}
+          onPick={act.strike}
+          items={s.strikes.map((k) => [
+            k,
+            price(k),
+            (k < spot ? '−' : '+') + Math.abs((k / spot - 1) * 100).toFixed(swing < 0.08 ? 1 : 0) + '%',
+          ])}
+        />
+        <Pick
+          label="By"
+          value={s.exp}
+          onPick={act.date}
+          items={s.days.map((d) => [d.exp, day(d.exp), d.left + (d.left === 1 ? ' day' : ' days')])}
+        />
+      </div>
+      <div className="pair">
+        <div>
+          <span className="caption">You pay</span>
+          <Amount
+            id="optAmt"
+            label="USDC to pay"
+            initial={s.amount || 100}
+            onInput={(e) => {
+              setNotice(null);
+              act.amount(e.target.value);
+            }}
+            unit={<span className="unit-text">USDC</span>}
+          />
+          <div className="under">
+            {free != null ? (
+              <>
+                <span>{amount(Math.floor(free * 100) / 100)} USDC on Derive</span>
+                {free > 0 && (
+                  <button
+                    type="button"
+                    className="text"
+                    onClick={() => setAmount('optAmt', Math.floor(free * 100) / 100)}
+                  >
+                    Max
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <span>Examples</span>
+                <Examples id="optAmt" values={[100, 500, 1000]} />
+              </>
+            )}
+          </div>
+        </div>
+        <div>
+          <span className="caption">
+            If {under} is {price(top)} on {ends}
+          </span>
+          <div className={back <= cost ? 'dim' : ''}>
+            <Result>{dollars(back)}</Result>
+          </div>
+          <div className="under">
+            <span>{cost > 0 ? (back / cost).toFixed(1) : '0.0'}× what you paid</span>
+          </div>
+        </div>
+      </div>
+      <Chart
+        {...{ s, spot, swing, step, target: top }}
+        trade={{ call: !put, bought: true, k: strike, exp: s.exp, size, paid: cost, each: s.row.ask, iv: s.iv }}
+        lines={[
+          { price: strike, title: 'Strike', plain: true },
+          { price: breakeven, title: put ? 'Profit below' : 'Profit above' },
+        ]}
+        onTarget={(value) => setTarget({ key: under + s.exp, value })}
+      />
+      <Facts
+        items={[
+          ['Implied volatility', Math.round(s.iv * 100) + '%'],
+          ['Delta', s.row.delta == null ? '—' : s.row.delta.toFixed(2).replace('-', '−')],
+          ['Time takes', s.row.theta == null || !size ? '—' : cents(Math.abs(s.row.theta) * size) + ' a day'],
+          ['Open interest', s.row.oi == null ? '—' : amount(+s.row.oi.toFixed(2)) + ' ' + under],
+        ]}
+      />
+      <div className="foot">
+        <p className={notice?.error ? 'caution' : ''} role="status">
+          {text ||
+            `Profit ${put ? 'below' : 'above'} ${price(breakeven)}.${chance == null ? '' : ` The chance is about ${chance}%.`}`}
+        </p>
+        <Go
+          id="optGo"
+          busy={s.busy}
+          disabled={!act.connect || (s.owner && (small || !(s.amount > 0)) && !poor)}
+          onClick={() =>
+            !s.owner ? act.connect() : poor ? act.deposit() : !s.setUp ? run(act.setUp) : run(act.buy)
+          }
+        >
+          {!s.owner
+            ? 'Connect wallet'
+            : poor
+              ? 'Add USDC'
+              : !s.setUp
+                ? 'Set up Derive'
+                : `Pay ${amount(Math.ceil(cost * 100) / 100)} USDC`}
+        </Go>
+      </div>
+      <Positions s={s} act={act} />
+    </>
+  );
+}
+
+export function Earn({ s, act }) {
+  const [target, setTarget] = useState(null);
+  const put = s.mode === 'put';
+  if (!s.ready)
+    return (
+      <>
+        <Waiting s={s} act={act} text="No one is buying these options right now." />
+        <Positions s={s} act={act} />
+      </>
+    );
+  const { under, spot, strike, unit, quote, stage } = s;
+  const ends = day(s.expiry),
+    step = stepOf(spot);
+  // The range on the graph uses how much the price moved in the past 60 days.
+  const moves = s.history.slice(1).map((p, i) => Math.log(p[1] / s.history[i][1]));
+  const daily = moves.length > 20 ? Math.sqrt(moves.reduce((a, m) => a + m * m, 0) / moves.length) : 0.022;
+  const swing = daily * Math.sqrt(3 * s.days);
+  const top =
+    target?.key === under + s.expiry ? target.value : Math.max(step, Math.round((spot * 1.04) / step) * step);
+  const past = put ? top < strike : top > strike;
+  // The closest contract on Derive says how volatile this strike is priced.
+  const near = s.smile?.reduce((a, p) => (Math.abs(p[0] - strike) < Math.abs(a[0] - strike) ? p : a), [Infinity]);
+  const above = chanceAbove(spot, strike, swing),
+    chance = above == null ? null : Math.round((put ? 1 - above : above) * 100);
+  const get = quote ? quote.net : s.estimate;
+  const short = s.owner && s.held != null && s.locks > s.held;
+  const values = [1, 5, 10].map((n) =>
+    put ? Math.ceil((s.least * n) / 100) * 100 : +(s.least * n).toPrecision(6),
+  );
+  const text = s.failed
+    ? s.failed
+    : s.invalid
+      ? s.invalid
+      : s.result
+        ? s.result.text
+        : stage === 'fund'
+          ? s.issue
+          : stage === 'network'
+            ? `Your ${unit} needs your wallet on ${s.network}.`
+            : quote
+              ? `This price holds for ${quote.seconds} seconds.` +
+                (stage === 'approve'
+                  ? ` Approve ${amount(s.locks)} ${unit} first, then you see a fresh price before you sign.`
+                  : ` ${cents(quote.fee)} for gas is already taken off.`)
+              : short
+                ? `You have ${amount(s.held)} ${unit} on ${s.network}.`
+                : put
+                  ? `If ${under} ends below ${price(strike)}, you buy it at ${price(strike)}.`
+                  : `If ${under} ends above ${price(strike)}, yours sells at ${price(strike)}.`;
+  const plain = !s.failed && !s.invalid && !s.result && !quote && !short && stage !== 'network';
+  return (
+    <>
+      <Title>
+        Get paid to {put ? 'buy' : 'sell'} {under} at {price(strike)} on {ends}
+      </Title>
+      <p className="why">
+        {under} is at {price(spot)}.{s.apr != null && ` This pays ${(s.apr * 100).toFixed(1)}% a year.`}
+      </p>
+      <div className="picks">
+        <Pick
+          label={put ? 'Buy at' : 'Sell at'}
+          value={strike}
+          onPick={act.strike}
+          items={s.strikes.map((x) => [
+            x.k,
+            price(x.k),
+            x.apr == null ? 'No price' : (x.apr * 100).toFixed(x.apr < 0.1 ? 1 : 0) + '% APR',
+          ])}
+        />
+        <Pick
+          label="On"
+          value={s.expiry}
+          onPick={act.date}
+          items={s.expiries.map((e) => {
+            const left = Math.round(e - Date.now() / 1000) / 86400;
+            return [e, day(e), Math.round(left) + (Math.round(left) === 1 ? ' day' : ' days')];
+          })}
+        />
+      </div>
+      <div className="pair">
+        <div>
+          <span className="caption">You lock</span>
+          <Amount
+            key={s.route + under}
+            id="lockAmt"
+            label={unit + ' to lock'}
+            initial={s.lock}
+            onInput={(e) => act.lock(e.target.value)}
+            unit={<span className="unit-text">{unit}</span>}
+          />
+          <div className="under">
+            {s.owner && s.held != null && <span>You have {amount(s.held)}</span>}
+            {s.owner && s.held > 0 ? (
+              <button type="button" className="text" onClick={() => setAmount('lockAmt', s.held)}>
+                Max
+              </button>
+            ) : (
+              <Examples id="lockAmt" values={values} />
+            )}
+          </div>
+          <div className="under route">
+            {s.routes.length > 1 ? (
+              <select
+                className="inline"
+                aria-label="Token and network"
+                value={s.route}
+                onChange={(e) => act.route(e.target.value)}
+              >
+                {s.routes.map((r) => (
+                  <option key={r.key} value={r.key}>
+                    {r.label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span>{s.routes[0].label}</span>
+            )}
+          </div>
+        </div>
+        <div>
+          <span className="caption">{quote ? 'You get now' : 'You get now, about'}</span>
+          <Result>{get == null || !s.locks ? '$0' : get < 100 ? cents(get) : dollars(get)}</Result>
+          <div className="under">
+            <span>
+              {!s.locks
+                ? ' '
+                : past
+                  ? put
+                    ? `Then ${amount(s.size)} ${under} on ${ends}`
+                    : `Then ${dollars(strike * s.size)} for your ${under} on ${ends}`
+                  : `Then your ${amount(s.locks)} ${unit} back on ${ends}`}
+            </span>
+          </div>
+        </div>
+      </div>
+      <Chart
+        {...{ s, spot, swing, step, target: top }}
+        trade={{
+          call: !put,
+          bought: false,
+          held: !put,
+          k: strike,
+          exp: s.expiry,
+          size: s.size,
+          paid: get || 0,
+          each: s.size ? (get || 0) / s.size : 0,
+          iv: near?.[1],
+        }}
+        lines={[{ price: strike, title: put ? 'You buy below' : 'You sell above' }]}
+        onTarget={(value) => setTarget({ key: under + s.expiry, value })}
+      />
+      <div className="foot">
+        <div className="say">
+          <p className={s.failed || s.invalid ? 'caution' : ''} role="status">
+            {text}
+            {plain && chance != null && ` The chance is about ${chance}%.`}
+          </p>
+          {quote && !s.working && stage !== 'unknown' && (
+            <button type="button" className="text" onClick={act.discard}>
+              Cancel
+            </button>
+          )}
+        </div>
+        <Go
+          id="lockGo"
+          disabled={!act.connect || !!s.working || !!s.invalid || stage === 'fork'}
+          onClick={
+            stage === 'connect'
+              ? act?.connect
+              : stage === 'unknown'
+                ? act?.checked
+                : stage === 'fund' || (short && !quote)
+                  ? act?.fund
+                  : act?.act
+          }
+        >
+          {s.working ||
+            (stage === 'connect'
+              ? 'Connect wallet'
+              : stage === 'unknown'
+                ? 'I have checked'
+                : stage === 'fund' || (short && !quote)
+                  ? 'Add ' + unit
+                  : stage === 'network'
+                    ? 'Switch to ' + s.network
+                    : stage === 'approve'
+                      ? 'Approve ' + unit
+                      : stage === 'accept'
+                        ? 'Accept ' + cents(quote.net)
+                        : `Lock ${amount(s.locks)} ${unit}`)}
+        </Go>
+      </div>
+      <Positions s={s} act={act} />
+    </>
+  );
+}

@@ -61,17 +61,21 @@ const REPAY_ASSETS = {
   ],
 };
 
+// ETH against USDC or USDT can be paid back in one step on Aave. `helper`: with the one-use contract, on Morpho too.
+function repayListed(r, helper) {
+  const [collateral, ...assets] = REPAY_ASSETS[r.chainId] || [];
+  return !!(
+    (helper ? ['aave', 'morpho'].includes(r.tx.kind) : repayAdapter(r)) &&
+    collateral &&
+    same(collateral, r.collateral.address) &&
+    r.collateral.decimals === 18 &&
+    r.asset.decimals === (r.chainId === 56 ? 18 : 6) &&
+    assets.includes(r.asset.address.toLowerCase())
+  );
+}
 function validateRepayment(r) {
   validateMarket(r);
-  const [collateral, ...assets] = REPAY_ASSETS[r.chainId] || [];
-  requireTerms(
-    collateral &&
-      same(collateral, r.collateral.address) &&
-      r.collateral.decimals === 18 &&
-      r.asset.decimals === (r.chainId === 56 ? 18 : 6) &&
-      assets.includes(r.asset.address.toLowerCase()),
-    r.protocol,
-  );
+  requireTerms(repayListed(r, true), r.protocol);
 }
 
 async function repayAave(r, s, me, target, close) {
@@ -253,4 +257,4 @@ async function runRepayment(r, s, e, helper, quotes, close) {
   await flushBatch('Repay with collateral');
 }
 
-export { repayAdapter, repayAave, prepareRepayment, runRepayment };
+export { repayListed, repayAave, prepareRepayment, runRepayment };

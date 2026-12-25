@@ -9,6 +9,16 @@ function serveTerminal(server) {
     next();
   });
 }
+// The trading modules hold the wallet session, open orders and timers. Swapping one of them into a running page would
+// leave two copies, and the second one has no wallet. Reload the page instead. Components and styles still update in place.
+const reloadTerminal = {
+  name: 'reload-terminal-modules',
+  hotUpdate({ file }) {
+    if (this.environment.name !== 'client' || !/\/src\/terminal\//.test(file)) return;
+    this.environment.hot.send({ type: 'full-reload' });
+    return [];
+  },
+};
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), 'VESS_');
   const proxy = { '/api': { target: env.VESS_API_URL || 'http://127.0.0.1:3000', changeOrigin: true } };
@@ -16,6 +26,7 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       tailwindcss(),
+      reloadTerminal,
       { name: 'terminal-entry', configureServer: serveTerminal, configurePreviewServer: serveTerminal },
     ],
     server: { proxy, port: 5173, strictPort: true },

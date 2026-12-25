@@ -1,55 +1,34 @@
-import { balanceUsd } from './format.js';
-import { networkBalance } from './balances.js';
-import { merklRewards, renderMerkl } from './merkl.js';
-import { setPicker } from './picker.js';
+import { merklRewards } from './merkl.js';
+import { homeGroups } from './homeGroups.js';
+import { readHistory, saveHistory } from './history.js';
 import { ethers } from 'ethers';
-import {
-  data,
-  isUsdt,
-  FORK,
-  scanLoans,
-  same,
-  chainLabel,
-  esc,
-  pct,
-  fmtUsd,
-  candidates,
-  selectBorrowMarket,
-  levelOf,
-  money,
-  eth,
-  gauge,
-  levOk,
-  switchChain,
-  loadPositions,
-  log,
-  lev,
-  mkey,
-} from './app.js';
+import { data, FORK, scanLoans, same, chainLabel, selectBorrowMarket, mkey, renderActive } from './app.js';
 import { RPCS, rpcProvider, measure } from './runtime.js';
-import { scanDeposits, fits, lendList } from './lend.js';
-import { scanPT, ptState, ptStats, ptS, ptKey } from './pt.js';
+import { scanDeposits, fits } from './lend.js';
+import { scanPT, ptState, ptStats } from './pt.js';
 import { Portfolio } from './portfolio.js';
-import { walletProvider, connect } from './wallet.js';
+import { walletProvider } from './wallet.js';
 import { terminalState } from './state.js';
 import { loadAgg } from './perps.js';
-import { fxFetchPositions, fxTok, fxAmtOf, TENOR_NAME, fxDate } from './fixed.js';
+import { fxFetchPositions, fxTok, fxAmtOf } from './fixed.js';
 import { marketJson } from './options.js';
 import { $, features } from './shared.js';
 import { levStats } from './lev.js';
-import { fmtAmt } from './swap.js';
+import { pooled, targetOf } from './lenders.js';
+import { assetOf, floorTo, priceOf } from './assets.js';
 import { holdingsStore } from './stores.js';
 
-const isStable = (sym) => /^USD/.test(sym);
-const usdOf = (sym, amt) => (isStable(sym) ? amt : /ETH$/.test(sym) ? amt * (data.ethUsd || 0) : 0);
+const usdOf = (sym, amt) => amt * priceOf({ symbol: sym });
 const emptyHome = (owner) => ({
   owner,
   chains: {},
+  reads: {},
+  started: 0,
   index: [],
   exchanges: [],
   fixed: [],
+  vaults: [],
   issues: new Set(),
-  tab: 'all',
   ids: [],
   loading: false,
 });
@@ -57,7 +36,6 @@ let home = emptyHome(null);
 function homeDirty() {
   home.dirty = true;
 }
-const portfolioMoney = (n) => n.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 
 async function scanChain(id, owner, catalog) {
   const urls = FORK ? ['wallet'] : RPCS[id] || [];
@@ -93,14 +71,38 @@ async function scanChain(id, owner, catalog) {
   return c;
 }
 
+// Lockstep vault shares, valued at the published share price.
+async function scanVaults(owner, warn) {
+  const feed = await marketJson('/api/yield/lockstep');
+  const { vaultBalance } = await import('./yieldVaults.js');
+  const rows = await Promise.all(
+    (feed.vaults?.rows || []).map(async (v) => {
+      try {
+        const b = await vaultBalance(v, owner);
+        const shares = +b.shares + +b.claimShares + +b.pendingRedeem;
+        const claim = +b.claimAssets;
+        const usd = shares * v.price + +b.pendingDeposit + claim;
+        return usd > 0
+          ? { name: v.name, slug: v.slug, chain: v.chain, contract: v.contract, shares, claim, usd }
+          : null;
+      } catch {
+        warn(v.name + ' vault');
+      }
+    }),
+  );
+  return rows.filter(Boolean);
+}
+
 async function loadHome() {
   const owner = terminalState.account;
   if (!owner) return;
   const started = performance.now();
   const run = emptyHome(owner);
-  run.tab = home.tab;
-  run.scope = home.scope;
   run.loading = true;
+  run.started = Date.now();
+  // Credit keeps showing what the last scan found until this one replaces it, network by network.
+  if (home.owner === owner)
+    Object.assign(run, { previous: { ...home.previous, ...home.chains }, reads: home.reads });
   run.ids = FORK ? [1] : Object.keys(RPCS).map(Number);
   home = run;
   // Ignore late responses from previous refreshes and wallets.
@@ -117,7 +119,11 @@ async function loadHome() {
     }
     run.frame = requestAnimationFrame(() => {
       run.frame = null;
-      if (run === home && terminalState.account === owner) renderHome();
+      if (run !== home || terminalState.account !== owner) return;
+      const view = document.body.dataset.view;
+      if (['lend', 'borrow', 'lev', 'pt'].includes(view)) renderActive(view);
+      if (view === 'borrow' || view === 'lev' || view === 'pt') features.renderPositions?.();
+      renderHome();
     });
   };
   const warn = (name) => run.issues.add(name);
@@ -142,6 +148,14 @@ async function loadHome() {
       warn,
     );
     const markets = loadAgg();
+    tasks.push(
+      scanVaults(owner, warn)
+        .then((rows) => {
+          run.vaults = rows;
+          paint();
+        })
+        .catch(() => warn('Yield vaults')),
+    );
     tasks.push(
       Portfolio.earlyBalances(owner, (t) => {
         if (!run.index.some((v) => v.chainId === t.chainId && same(v.address, t.address))) run.index.push(t);
@@ -195,25 +209,64 @@ async function loadHome() {
   paint();
 }
 
+// Positions on every network except the one that was read through the wallet itself.
+export function elsewhere(kind) {
+  if (!terminalState.account || home.owner !== terminalState.account) return [];
+  const chains = { ...home.previous, ...home.reads, ...home.chains };
+  return Object.keys(chains).flatMap((id) => {
+    if (+id === terminalState.readChainId) return [];
+    // What the wallet read after the scan began is newer: a loan closed there must not come back.
+    const read = home.reads[id],
+      latest = read && (!home.chains[id] || read.at > home.started) ? read : chains[id];
+    return latest[kind] ?? home.previous?.[id]?.[kind] ?? [];
+  });
+}
+// A loan or deposit that was just closed leaves every list, also when the next read fails.
+export function dropFound(kind, item) {
+  for (const found of [home.chains, home.previous, home.reads].flatMap((x) => Object.values(x || {})))
+    if (found[kind]?.includes(item)) found[kind] = found[kind].filter((x) => x !== item);
+}
+// Keeps the last read of a network for when the wallet moves to another one.
+export function noteRead(chainId, found) {
+  if (home.owner === terminalState.account) home.reads[chainId] = { ...found, at: Date.now() };
+}
+export const scanning = () => home.owner === terminalState.account && home.loading;
+// Credit shows positions from every network, so it needs the same scan as Home.
+export function scanEverywhere() {
+  if (!terminalState.account || FORK) return;
+  if (home.owner !== terminalState.account) {
+    home = emptyHome(terminalState.account);
+    holdingsStore.set(null);
+  }
+  // A transaction only changes the wallet's own network, and that one is read again right away.
+  if (!home.loading && (!home.at || Date.now() - home.at > 300000)) loadHome();
+}
+
 function homeItems(want) {
-  const P = data.ethUsd || 0,
-    items = [];
+  const items = [];
   for (const [id, c] of Object.entries(home.chains)) {
     if (c.err || (want && want !== id)) continue;
     for (const e of c.loans) {
       const r = e.r,
         col = +ethers.formatUnits(e.col, r.collateral.decimals),
         debt = +ethers.formatUnits(e.debt, r.asset.decimals);
-      const st = levStats({ col, debt, P, lt: r.lt || r.ltv, colApy: r.colApy || 0, apy: r.apy });
+      const others = (e.others || []).reduce(
+        (sum, o) => sum + +ethers.formatUnits(o.amount, o.token.decimals) * priceOf(o.token),
+        0,
+      );
+      const P = priceOf(r.collateral),
+        owed = debt * (priceOf(r.asset) || 1);
+      const st = levStats({ col, debt: owed, P, lt: r.lt || r.ltv, colApy: r.colApy || 0, apy: r.apy });
       items.push({
         kind: 'loan',
         e,
         r,
         col,
-        debt,
+        debt: owed,
+        owed: debt,
         st,
-        supplied: col * P,
-        colKey: r.tx.kind === 'aave' ? id + r.tx.pool : null,
+        supplied: col * P + others,
+        colKey: pooled(r.tx) ? id + targetOf(r.tx) : null,
         type: debt ? ['Loan', 'loan'] : ['Supply', 'dep'],
       }); // a plain borrow and a looped one look the same on-chain
     }
@@ -238,7 +291,8 @@ function homeItems(want) {
         kind: 'deposit',
         e: d,
         r: d.r,
-        supplied: +ethers.formatUnits(d.assets, d.r.asset.decimals),
+        amount: +ethers.formatUnits(d.assets, d.r.asset.decimals),
+        supplied: +ethers.formatUnits(d.assets, d.r.asset.decimals) * (priceOf(d.r.asset) || 1),
         debt: 0,
         type: ['Deposit', 'dep'],
       });
@@ -268,237 +322,90 @@ function homeItems(want) {
   return items;
 }
 
-function renderComparisons(items) {
-  const ideas = Portfolio.comparisons(items, data, fits);
-  $('hIdeas').hidden = !ideas.length;
-  $('hMatches').innerHTML = ideas
-    .map(
-      ({ loan, amount, current: a, target: b, saving }, i) =>
-        `<div class="comparison">
-      <div><small>${esc(a.chain)} · ${esc(fmtAmt(amount))} ${esc(a.asset.symbol)} ${loan ? 'borrowed' : 'supplied'}</small>
-        <b>${esc(a.protocol)} ${pct(a.apy)} → ${esc(b.protocol)} ${pct(b.apy)} APY</b>
-        <small>${esc(b.market)} · Liquidity ${fmtUsd(a.liquidityUsd)} → ${fmtUsd(b.liquidityUsd)}</small>
-        ${loan ? `<small>Liquidation threshold ${pct(a.lt)} → ${pct(b.lt)} · Collateral yield ${pct(a.colApy)} → ${pct(b.colApy)}</small>` : ''}
-      </div>
-      <div><small>${loan ? 'Estimated savings' : 'Additional yield'}</small><b class="saving num">${portfolioMoney(saving)}/yr</b></div>
-      <button type="button" class="btn btn-sm" data-review="${i}">Review ${esc(b.protocol)}</button>
-    </div>`,
-    )
-    .join('');
-  $('hMatches')
-    .querySelectorAll('[data-review]')
-    .forEach(
-      (button) =>
-        (button.onclick = () => {
-          const { loan, target, amount, col } = ideas[+button.dataset.review];
-          const symbol = isUsdt(target.asset.symbol) ? 'USDT' : 'USDC';
-          if (loan) {
-            selectBorrowMarket(target, amount, col);
-          } else {
-            $('lendAmt').value = amount;
-            terminalState.lendWant = symbol;
-            terminalState.lendChain = String(target.chainId);
-            terminalState.lendKey = mkey(target);
-            terminalState.merklOnly = false;
-            document.querySelectorAll('#lendSeg button').forEach((b) => {
-              b.classList.toggle('on', b.dataset.v === symbol);
-              b.setAttribute('aria-checked', String(b.dataset.v === symbol));
-            });
-          }
-          location.hash = loan ? '#borrow' : '#lend';
-          // Point to this exact market, even if another row tops the unfiltered APY list.
-          requestAnimationFrame(() => {
-            const index = (loan ? candidates() : lendList()).indexOf(target);
-            const row = $(loan ? 'rows' : 'lendRows').children[index];
-            if (!row) return;
-            row.scrollIntoView({ block: 'center' });
-            row.animate([{ backgroundColor: 'rgba(135,203,170,.34)' }, { backgroundColor: 'transparent' }], 3500);
-          });
-        }),
-    );
+// Fill the Credit form with a better market. Nothing is sent from here.
+export function reviewIdea({ loan, target, amount, col }) {
+  // Ideas are in dollars. The forms take the token.
+  const units = String(floorTo(amount / (priceOf(target.asset) || 1), 8));
+  if (loan) selectBorrowMarket(target, units, col);
+  else {
+    $('lendAmt').value = units;
+    Object.assign(terminalState, {
+      lendTouched: true,
+      lendWant: assetOf(target.asset.symbol),
+      lendChain: String(target.chainId),
+      lendKey: mkey(target),
+      merklOnly: false,
+    });
+  }
+  location.hash = loan ? '#borrow' : '#lend';
 }
 
 function renderHome() {
   if (home.owner !== terminalState.account) {
     home = emptyHome(terminalState.account);
-    $('hChain').value = '';
-    $('hChain').disabled = !terminalState.account;
-    $('hChain').textContent = 'All networks & exchanges';
-  }
-  const view = document.body.dataset.view;
-  if (view !== 'home' || !terminalState.account) return;
-  const panel = $('homeView');
-  if (!home.loading && (!home.at || home.dirty)) loadHome();
-  $('hRefresh').disabled = home.loading;
-  $('hRewards').hidden = !!FORK || $('hChain').value === 'exchanges';
-  if (!$('hRewards').hidden) renderMerkl(terminalState.account, home.rewards, $('hChain').value);
-  if (home.loading) {
-    $('hState').textContent = 'Reading balances… ' + Object.keys(home.chains).length + '/' + home.ids.length;
-    $('hIdeas').hidden = true;
-    $('hTabs').replaceChildren();
-    $('hRows').innerHTML = '<tr><td colspan="7"><span class="pf-shimmer"></span></td></tr>';
     holdingsStore.set(null);
+  }
+  if (document.body.dataset.view !== 'home' || !terminalState.account) return;
+  if (!home.loading && (!home.at || home.dirty)) loadHome();
+  // Keep the last complete figures on screen while a refresh runs.
+  if (home.loading) {
+    const last = holdingsStore.get();
+    if (last?.owner !== home.owner) holdingsStore.set({ owner: home.owner, loading: true });
     return;
   }
-  $('hState').textContent = 'Updated ' + home.at.toLocaleTimeString();
-  const all = Portfolio.merge(home.index, home.chains);
-  const sel = $('hChain'),
-    cur = sel.value;
-  const nets = new Set([
-    ...home.ids.map(String),
-    ...(home.rewards || []).map((r) => String(r.chainId)),
-    ...all.map((t) => String(t.chainId)),
-    ...home.fixed.map((p) => String(p.chain_id)),
-  ]);
-  const positions = homeItems('');
-  const breakdown = Portfolio.breakdown(all, [], positions);
-  const choices = [...nets]
-    .sort((a, b) => chainLabel(+a).localeCompare(chainLabel(+b)))
-    .map((id) => {
-      const rows = breakdown.filter((t) => String(t.chainId) === id);
-      const summary = networkBalance(rows);
-      return { value: id, network: +id, label: chainLabel(+id), ...summary };
-    });
-  const exchangeTotal = home.exchanges.reduce((s, t) => s + (t.usd ?? 0), 0);
-  const total = breakdown.reduce((s, t) => s + (t.usd ?? 0), exchangeTotal);
-  choices.unshift({ value: '', label: 'All networks & exchanges', hint: balanceUsd(total) });
-  if (!FORK) choices.push({ value: 'exchanges', label: 'Exchanges only', hint: balanceUsd(exchangeTotal) });
-  sel.disabled = false;
-  setPicker(sel, choices, cur, new Map());
-  const want = sel.value,
-    items = positions.filter((x) => !want || String(x.p?.chain_id ?? x.r.chainId) === want);
-  const toks = all.filter((t) => !want || String(t.chainId) === want);
-  const venues =
-    !want || want === 'exchanges' ? home.exchanges.slice().sort((a, b) => (b.usd || 0) - (a.usd || 0)) : [];
-  const balances = Portfolio.breakdown(toks, venues, items);
-
-  renderComparisons(items);
-  const sum = (rows) => rows.reduce((a, t) => a + (t.usd ?? 0), 0);
-  const supplied = sum(balances.filter((t) => t.kind === 's'));
-  const borrowed = items.reduce((a, x) => a + x.debt, 0),
-    wallet = sum(toks),
-    exchange = sum(venues);
-  const net = wallet + exchange + supplied - borrowed;
-  const missing = [...toks, ...venues].filter((t) => t.usd == null).length;
-  const notes = [];
-  if (home.issues.size) notes.push('Incomplete data for ' + [...home.issues].join(', ') + '. Refresh to retry.');
-  if (missing)
-    notes.push(missing + ' unpriced balance' + (missing === 1 ? '' : 's') + ' excluded from net worth.');
-  if (terminalState.account && want !== 'exchanges' && !data.rates.length) notes.push('Credit markets pending.');
-  const showExchanges = !FORK && (!want || want === 'exchanges');
-  holdingsStore.set({
-    balances: balances.map((t) => ({ ...t, icon: Portfolio.icon(t, home.catalog) })),
-    want,
-    venues,
-    notes,
-    wallet,
-    exchange,
-    supplied,
-    borrowed,
-    net,
-    showExchanges,
-    issues: home.issues.size,
+  const shares = new Set(home.vaults.map((v) => v.contract?.toLowerCase()));
+  const tokens = Portfolio.merge(home.index, home.chains).filter((t) => !shares.has(t.address?.toLowerCase()));
+  const items = homeItems('');
+  const groups = homeGroups({
+    tokens,
+    items,
+    exchanges: home.exchanges,
+    vaults: home.vaults,
+    logoOf: (t) => Portfolio.icon(t, home.catalog),
   });
-  $('hRows').closest('section').hidden = want === 'exchanges';
-  panel.classList.toggle('no-exchanges', !showExchanges);
-
-  // positions
-  const tabs = [
-    ['all', 'All', items],
-    ['loan', 'Loans', items.filter((x) => x.type[1] !== 'dep')],
-    ['deposit', 'Deposits', items.filter((x) => x.type[1] === 'dep')],
-  ];
-  $('hTabs').innerHTML = tabs
-    .map(
-      ([k, t, l]) =>
-        `<button role="tab" aria-controls="homePositions" aria-selected="${home.tab === k}" tabindex="${home.tab === k ? 0 : -1}" type="button" data-t="${k}" class="${home.tab === k ? 'on' : ''}">${t}<em>${l.length}</em></button>`,
-    )
-    .join('');
-  const shown = tabs.find((t) => t[0] === home.tab)[2];
-  $('hRows').innerHTML = !shown.length
-    ? `<tr><td colspan="7" class="empty">No ${home.tab === 'all' ? 'positions' : home.tab === 'loan' ? 'loans' : 'deposits'} yet${want ? ' on this network' : ''}. <a class="link" href="#lend">Earn on stablecoins</a> or <a class="link" href="#borrow">borrow against ETH</a>.</td></tr>`
-    : shown
-        .map((x, i) => {
-          const r = x.r,
-            lv = x.st && x.debt ? levelOf(x.st.used) : null;
-          if (x.kind === 'fixed')
-            return `<tr>
-          <td class="proto"><b>Morpho Midnight</b><span>${esc(TENOR_NAME[x.p.chain_id] || x.p.chain_id)} · matures ${x.p.matures_at ? fxDate(x.p.matures_at) : '—'}</span></td>
-          <td class="hide-sm"><span class="type ${x.type[1]}">${x.type[0].toUpperCase()}</span></td>
-          <td class="r num">${money(x.supplied)}<br><small class="muted">${x.lend ? esc(x.t.symbol) : esc(x.collateral.map((t) => t.symbol).join(' + ') || 'collateral')}</small></td>
-          <td class="r num hide-sm">${x.debt ? money(x.debt) + `<br><small class="muted">${esc(x.t.symbol)}</small>` : '—'}</td>
-          <td class="hide-sm hide-md used">${x.p.health ? `<span class="num lv-${x.p.health.is_healthy ? 'safe' : 'over'}">${x.p.health.is_healthy ? 'healthy' : 'at risk'}</span>` : '—'}</td>
-          <td class="r num hide-sm">fixed</td>
-          <td class="r"><span class="acts"><button class="btn btn-sm" data-h="${i}" data-go="fixed">Manage</button></span></td></tr>`;
-          return `<tr>
-          <td class="proto"><b>${esc(r.protocol)}</b><span>${esc(chainLabel(r.chainId))} · ${esc(r.market)}</span></td>
-          <td class="hide-sm"><span class="type ${x.type[1]}">${x.type[0].toUpperCase()}</span></td>
-          <td class="r num">${x.kind !== 'deposit' ? `${x.kind === 'pt' ? fmtAmt(x.col) : eth(x.col)} ${esc(r.collateral.symbol)}<br><small class="muted">${money(x.supplied)}</small>` : `${money(x.supplied)}<br><small class="muted">${esc(r.asset.symbol)}</small>`}</td>
-          <td class="r num hide-sm">${x.debt ? money(x.debt) + `<br><small class="muted">${esc(r.asset.symbol)}</small>` : '—'}</td>
-          <td class="hide-sm hide-md used">${lv ? `<span class="mini" aria-hidden="true">${gauge(x.st.used, 5)}</span><span class="num lv-${lv}">${Math.round(x.st.used * 100)}%</span>` : '—'}</td>
-          <td class="r num hide-sm ${x.kind !== 'deposit' && x.debt && x.st.netApy < 0 ? 'neg' : 'pos'}">${x.kind !== 'deposit' ? (x.debt ? (x.st.netApy >= 0 ? '+' : '') + pct(x.st.netApy) : '+' + pct(r.colApy || 0)) : '+' + pct(r.apy)}</td>
-          <td class="r"><span class="acts">${
-            x.kind === 'pt'
-              ? `<button class="btn btn-sm" data-h="${i}" data-go="pt">${x.r.expired ? 'Redeem' : 'Manage'}</button>`
-              : x.kind === 'deposit'
-                ? `<button class="btn btn-sm" data-h="${i}" data-go="lend">Withdraw</button>`
-                : `<button class="btn btn-sm" data-h="${i}" data-go="borrow">${x.debt ? 'Repay' : 'Withdraw'}</button>${levOk(r) ? `<button class="btn btn-sm" data-h="${i}" data-go="lev">Leverage</button>` : ''}`
-          }</span></td></tr>`;
-        })
-        .join('');
-  document.querySelectorAll('#hTabs button').forEach(
-    (b) =>
-      (b.onclick = () => {
-        home.tab = b.dataset.t;
-        renderHome();
-        $('hTabs').querySelector('[aria-selected=true]').focus();
-      }),
-  );
-  document
-    .querySelectorAll('button[data-h]')
-    .forEach((b) => (b.onclick = () => homeManage(shown[+b.dataset.h], b.dataset.go)));
+  const net = groups.reduce((sum, g) => sum + g.value, 0);
+  const open = groups.filter((g) => g.profit != null);
+  const complete = !home.issues.size && data.rates.length > 0;
+  const values = Object.fromEntries(groups.map((g) => [g.key, g.value]));
+  const history = complete ? saveHistory(home.owner, net, values) : readHistory(home.owner);
+  for (const g of groups) g.trend = history.map((r) => r[g.key]).filter(Number.isFinite);
+  const notes = [];
+  if (home.issues.size) notes.push('Some balances are missing: ' + [...home.issues].join(', ') + '.');
+  const unpriced = [...tokens, ...home.exchanges].filter((t) => t.usd == null).length;
+  if (unpriced)
+    notes.push(
+      unpriced +
+        (unpriced === 1 ? ' token has no price and is' : ' tokens have no price and are') +
+        ' not counted.',
+    );
+  if (!data.rates.length) notes.push('Credit markets are still loading.');
+  const rewards = (home.rewards || []).filter((r) => r.claimable > 0);
+  holdingsStore.set({
+    owner: home.owner,
+    net,
+    groups,
+    notes,
+    change: history.length > 1 ? net - history[0].net : null,
+    since: history[0]?.day,
+    history: history.map((r) => r.net),
+    profit: open.length ? open.reduce((sum, g) => sum + g.profit, 0) : null,
+    ideas: Portfolio.comparisons(items, { ...data, rates: data.loans }, fits),
+    vaultClaim: home.vaults.find((v) => v.claim > 0) || null,
+    rewards: rewards.length
+      ? {
+          usd: rewards.every((r) => r.price) ? rewards.reduce((a, r) => a + r.claimable * r.price, 0) : null,
+          symbols: rewards.map((r) => r.symbol),
+        }
+      : null,
+    at: home.at,
+  });
 }
-
-// Manage from Home: put the wallet on the position's network, then open the screen that changes it.
-async function homeManage(x, go) {
-  if (go === 'fixed') {
-    location.hash = '#fixed';
-    return;
-  } // fixed-rate actions switch network themselves
-  try {
-    if (terminalState.account && x.r.chainId !== terminalState.walletChainId) {
-      await switchChain(x.r.chainId);
-      await loadPositions();
-    }
-  } catch (e) {
-    return log(e.message, 'bad');
-  }
-  if (go === 'pt') {
-    ptS.key = ptKey(x.r);
-    ptS.tab = 'adjust';
-    location.hash = '#pt';
-  } else if (go === 'lev') {
-    lev.key = mkey(x.r);
-    lev.tab = 'adjust';
-    location.hash = '#leverage';
-  } else if (go === 'lend') {
-    location.hash = '#lend';
-    setTimeout(() => $('tab-deposits').scrollIntoView({ behavior: 'smooth' }), 50);
-  } else {
-    location.hash = '#borrow';
-    setTimeout(() => $('tab-positions').scrollIntoView({ behavior: 'smooth' }), 50);
-  }
-}
-
-$('hChain').onchange = () => {
-  $('hBalances').scrollTop = 0;
-  renderHome();
-};
-$('hRefresh').onclick = () => {
-  if (terminalState.account) {
+export const homeActions = {
+  refresh() {
     homeDirty();
     renderHome();
-  } else connect();
+  },
+  review: reviewIdea,
 };
 
-export { renderHome, homeDirty, usdOf, home, portfolioMoney };
+export { renderHome, homeDirty, usdOf, home };

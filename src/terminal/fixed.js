@@ -1,11 +1,13 @@
-import { setPicker } from './picker.js';
 import { ethers } from 'ethers';
-import { data, pct, esc, gauge, money, levelOf, same, switchChain, log, sendTx } from './app.js';
-import { lifi, fmtAmt } from './swap.js';
-import { $, features } from './shared.js';
+import { data, ERC20, log, renderActive, same, send, sendTx, switchChain } from './app.js';
+import { assetOf, priceOf, wrapsEth } from './assets.js';
+import { fixedStore } from './stores.js';
+import { shortDate } from './format.js';
+import { fmtAmt } from './swap.js';
+import { features } from './shared.js';
 import { measure, userError } from './runtime.js';
 import { terminalState } from './state.js';
-import { connect, signer } from './wallet.js';
+import { signer } from './wallet.js';
 import { validateTenor } from './safety.js';
 import { openBatch, flushBatch } from './transactions.js';
 
@@ -15,22 +17,9 @@ import { openBatch, flushBatch } from './transactions.js';
 // Lifecycle: lend · exit a lend early (resell) · redeem at maturity · borrow against collateral · repay early or at
 // maturity (withdrawing collateral in the same payload) · withdraw collateral after repaying.
 const TENOR_NAME = { 1: 'Ethereum', 8453: 'Base', 5042: 'Arc' }; // chains Tenor serves
-const FX_MIN_LIQ = 1000; // hide sides with less than this much available (in loan-token units)
-let fx = {
-  side: 'lend',
-  key: null,
-  col: null,
-  quote: null,
-  qKey: '',
-  qErr: '',
-  qBusy: false,
-  positions: [],
-  posFor: null,
-  posBusy: false,
-  px: {},
-};
-let fxTimer = null,
-  fxSeq = 0;
+const MIN_ROOM = 1000; // offers smaller than this are not listed (in loan tokens)
+const YEAR = 365;
+let fx = { positions: [], posFor: null, posBusy: false };
 
 async function tenor(method, path, body, query = {}) {
   const r = await fetch(`/api/tenor?${new URLSearchParams({ path, ...query })}`, {
@@ -46,239 +35,97 @@ async function tenor(method, path, body, query = {}) {
   }
   return j.data;
 }
-const fxKey = (r) => `${r.chainId}:${r.maturityId}`;
-const fxRows = () =>
-  (data.fixed || []).filter(
-    (r) =>
-      (r.lendRate && r.lendLiq >= FX_MIN_LIQ) ||
-      (r.borrowRate && r.borrowLiq >= FX_MIN_LIQ && r.collaterals.length),
-  );
-const fxSideOk = (r, side) =>
-  side === 'lend'
-    ? r.lendRate && r.lendLiq >= FX_MIN_LIQ
-    : r.borrowRate && r.borrowLiq >= FX_MIN_LIQ && r.collaterals.length;
-const fxDate = (t) =>
-  new Date(t * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
-const fxDays = (t) => Math.max(0, (t * 1000 - Date.now()) / 864e5);
-const fxBacked = (r) => r.collaterals.map((c) => c.symbol).join(', ') || r.asset.symbol;
-function fxSel() {
-  const rows = fxRows(),
-    cur = rows.find((r) => fxKey(r) === fx.key);
-  if (cur && fxSideOk(cur, fx.side)) return cur;
-  const ok = rows.filter((r) => fxSideOk(r, fx.side)); // default: deepest liquidity on this side
-  return (
-    cur ||
-    ok.sort((a, b) => (fx.side === 'lend' ? b.lendLiq - a.lendLiq : b.borrowLiq - a.borrowLiq))[0] ||
-    rows[0]
-  );
-}
-const fxSibs = (r) =>
-  fxRows()
-    .filter((x) => x.chainId === r.chainId && x.marketId === r.marketId)
-    .sort((a, b) => a.maturesAt - b.maturesAt);
+const fxDate = (t) => shortDate(t * 1000);
+const daysTo = (seconds) => Math.ceil(seconds / 86400 - Date.now() / 864e5);
 
-// USD price of a token, for the borrow LTV preview (LI.FI's token API; stablecoins at 1 if it doesn't know them)
-async function fxPrice(chainId, t) {
-  const k = chainId + t.address;
-  if (k in fx.px) return fx.px[k];
-  try {
-    fx.px[k] = +(await lifi('/token', { chain: chainId, token: t.address })).priceUSD || null;
-  } catch {
-    fx.px[k] = null;
-  }
-  if (!fx.px[k] && /^USD/.test(t.symbol)) fx.px[k] = 1;
-  return fx.px[k];
+// Offers in the shape of the other Earn and Borrow rows. The rate holds until the date.
+export function fixedRows(side, asset, collateral) {
+  const lend = side === 'lend';
+  return (data.fixed || []).flatMap((f) => {
+    const rate = lend ? f.lendRate : f.borrowRate,
+      room = lend ? f.lendLiq : f.borrowLiq,
+      days = daysTo(f.maturesAt),
+      token = !lend && f.collaterals.find((c) => assetOf(c.symbol) === collateral);
+    if (assetOf(f.asset.symbol) !== asset || !rate || !(room >= MIN_ROOM) || days < 3 || (!lend && !token))
+      return [];
+    const years = days / YEAR,
+      row = {
+        fixed: f,
+        protocol: 'Morpho Midnight',
+        market: asset + ' to ' + fxDate(f.maturesAt),
+        chainId: f.chainId,
+        chain: f.chain,
+        asset: f.asset,
+        apy: rate,
+        years,
+        expiry: f.maturesAt * 1000,
+        liquidityUsd: room * (priceOf(f.asset) || 1),
+        tx: { kind: 'midnight', vault: f.maturityId },
+      };
+    // What is owed on the date is counted from the start, so a little less can be borrowed.
+    const limit = lend ? 0 : token.lltv / (1 + rate * years);
+    return [lend ? row : { ...row, collateral: token, ltv: limit, lt: limit }];
+  });
 }
-
-// live quote for the selected side/maturity/amount (debounced; Tenor allows ~30 keyless quotes/min, shared via the relay)
-function fxRequote() {
-  const r = fxSel(),
-    amt = +$('fxAmt').value || 0;
-  if (!r || !(amt > 0)) {
-    clearTimeout(fxTimer);
-    fx.quote = null;
-    fx.qErr = '';
-    return;
+// The dates in a list of rows, one choice per month, each with the rate of the row that `suggest` picks.
+export function termsOf(rows, suggest) {
+  const months = new Map();
+  for (const r of rows) {
+    const time = new Date(r.expiry),
+      key = time.toISOString().slice(0, 7);
+    if (!months.has(key)) months.set(key, { key, days: new Set(), rows: [], time });
+    months.get(key).days.add(shortDate(time));
+    months.get(key).rows.push(r);
   }
-  const principal = ethers.parseUnits(amt.toFixed(r.asset.decimals), r.asset.decimals).toString(),
-    k = `${fxKey(r)}:${fx.side}:${principal}`;
-  if (k === fx.qKey || k === fx.tried) return; // each distinct quote is asked for once (no retry loop on errors)
-  fx.tried = k;
-  clearTimeout(fxTimer); // only a new request replaces a pending one
-  fxTimer = setTimeout(async () => {
+  return [...months.values()]
+    .sort((a, b) => a.key.localeCompare(b.key))
+    .map(({ key, days, rows, time }) => ({
+      key,
+      label:
+        days.size === 1
+          ? 'By ' + [...days][0]
+          : time.toLocaleDateString('en-GB', {
+              month: 'long',
+              timeZone: 'UTC',
+              ...(time.getUTCFullYear() > new Date().getUTCFullYear() + 1 && { year: 'numeric' }),
+            }),
+      rate: suggest(rows).apy,
+    }));
+}
+export const inTerm = (key) => (r) => new Date(r.expiry).toISOString().startsWith(key);
+
+// The exact rate for an amount. Asked for once per amount: Tenor allows about 30 a minute.
+let quoted = {},
+  quoteTimer = null;
+export function fixedQuote(r, side, amount, done) {
+  const principal = ethers.parseUnits(amount.toFixed(r.asset.decimals), r.asset.decimals).toString(),
+    key = [r.tx.vault, side, principal].join();
+  if (quoted.key === key) return quoted;
+  clearTimeout(quoteTimer);
+  const mine = (quoted = { key, busy: true });
+  quoteTimer = setTimeout(async () => {
     const started = performance.now();
-    const seq = ++fxSeq;
-    fx.qBusy = true;
-    renderFixed();
     try {
       const q = await tenor('POST', '/v1/quotes', {
         chain_id: r.chainId,
-        maturity_id: r.maturityId,
-        action: fx.side,
+        maturity_id: r.tx.vault,
+        action: side,
         size: { principal },
       });
-      if (seq === fxSeq) {
-        measure('vess.fixed-quote', started);
-        fx.quote = q;
-        fx.qKey = k;
-        fx.qErr = '';
-      }
+      measure('vess.fixed-quote', started);
+      mine.rate = +q.rate;
+      mine.final = +ethers.formatUnits(q.size.amount_at_maturity, r.asset.decimals);
     } catch (e) {
-      if (seq === fxSeq) {
-        fx.quote = null;
-        fx.qKey = '';
-        fx.qErr =
-          e.code === 'INSUFFICIENT_LIQUIDITY' && e.details?.available
-            ? `Only ${fmtAmt(+ethers.formatUnits(e.details.available, r.asset.decimals))} ${r.asset.symbol} available at this maturity.`
-            : e.message;
-      }
+      mine.error =
+        e.code === 'INSUFFICIENT_LIQUIDITY' && e.details?.available
+          ? `Only ${fmtAmt(+ethers.formatUnits(e.details.available, r.asset.decimals))} ${r.asset.symbol} is available for this date.`
+          : e.message;
     }
-    if (seq === fxSeq) {
-      fx.qBusy = false;
-      renderFixed();
-    }
+    mine.busy = false;
+    if (mine === quoted) done();
+    setTimeout(() => mine === quoted && ((quoted = {}), done()), 90000);
   }, 500);
-}
-
-async function renderFixed() {
-  if (document.body.dataset.view !== 'fixed' || !data.fixed) return;
-  const seq = (fx.rseq = (fx.rseq || 0) + 1); // a render that awaited prices bails if a newer one started meanwhile
-  const rows = fxRows(),
-    r = fxSel();
-  const lendBest = rows.filter((x) => fxSideOk(x, 'lend')).sort((a, b) => b.lendRate - a.lendRate)[0],
-    borBest = rows.filter((x) => fxSideOk(x, 'borrow')).sort((a, b) => a.borrowRate - b.borrowRate)[0];
-  $('fxStatLend').textContent = lendBest ? pct(lendBest.lendRate) : '—';
-  $('fxStatBorrow').textContent = borBest ? pct(borBest.borrowRate) : '—';
-  $('fxStatN').textContent = rows.length || '—';
-  renderFxTable(rows, r);
-  renderFxPositions();
-  if (terminalState.account && fx.posFor !== terminalState.account && !fx.posBusy) fxLoadPositions();
-  if (!r) {
-    $('fxSum').innerHTML = '';
-    $('fxGo').disabled = true;
-    $('fxGo').textContent = data.errors?.['Tenor fixed']
-      ? 'Tenor data unavailable. Retrying…'
-      : data.pending?.includes('fixed')
-        ? 'Loading fixed-rate markets…'
-        : 'No fixed-rate markets right now';
-    return;
-  }
-  fx.key = fxKey(r);
-  const borrow = fx.side === 'borrow',
-    amt = +$('fxAmt').value || 0,
-    q = fx.quote && fx.qKey.startsWith(fxKey(r) + ':' + fx.side) ? fx.quote : null;
-  document.querySelectorAll('#fxSide button').forEach((b) => b.classList.toggle('on', b.dataset.v === fx.side));
-  $('fxMkt').innerHTML =
-    `<span><b>${esc(r.asset.symbol)} · ${esc(r.chain)}</b><small>${borrow ? 'against ' : 'backed by '}${esc(fxBacked(r))}</small></span><span class="num">matures<br>${fxDate(r.maturesAt)}</span>`;
-  $('fxMats').innerHTML = fxSibs(r)
-    .map((x) => {
-      const rate = borrow ? x.borrowRate : x.lendRate,
-        ok = fxSideOk(x, fx.side);
-      return `<button type="button" data-k="${fxKey(x)}" class="${fxKey(x) === fxKey(r) ? 'on' : ''}" ${ok ? '' : 'disabled'}>${new Date(x.maturesAt * 1000).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}<small>${ok ? pct(rate) : 'no offers'}</small></button>`;
-    })
-    .join('');
-  $('fxAmtLbl').textContent = borrow ? 'You borrow' : 'You lend';
-  $('fxUnit').textContent = r.asset.symbol;
-  $('fxColF').hidden = !borrow;
-
-  // borrow: collateral picker, LTV vs the market's LLTV
-  let ltvUsed = NaN,
-    liq = null,
-    c = null;
-  if (borrow) {
-    const sel = $('fxColTok'),
-      cur = sel.value;
-    setPicker(
-      sel,
-      r.collaterals.map((x) => ({ value: x.address, label: x.symbol, token: { ...x, chainId: r.chainId } })),
-      cur,
-    );
-    c = r.collaterals.find((x) => x.address === sel.value);
-    const [pc, pl] = await Promise.all([fxPrice(r.chainId, c), fxPrice(r.chainId, r.asset)]);
-    if (seq !== fx.rseq) return;
-    const owe = q ? +ethers.formatUnits(q.size.amount_at_maturity, r.asset.decimals) : amt,
-      colAmt = +$('fxCol').value || 0;
-    if (pc && pl && colAmt) {
-      const ltv = (owe * pl) / (colAmt * pc);
-      ltvUsed = ltv / c.lltv;
-      liq = (owe * pl) / (colAmt * c.lltv);
-    }
-    $('fxGauge').innerHTML = gauge(isFinite(ltvUsed) ? ltvUsed : NaN, 28, true);
-    $('fxColHint').innerHTML = !pc
-      ? `No price for ${esc(c.symbol)}: Tenor still checks your loan's health before it builds anything.`
-      : !colAmt
-        ? `Max ${pct(c.lltv)} of the collateral's value (LLTV). <b>Suggest</b> uses half.`
-        : `≈ ${money(colAmt * pc)} of ${esc(c.symbol)} · loan uses <b class="lv-${levelOf(ltvUsed)}">${Math.round(ltvUsed * 100)}%</b> of the limit · liquidated if ${esc(c.symbol)} hits ${money(liq)}`;
-    $('fxColSug').onclick = () => {
-      if (pc && pl) {
-        $('fxCol').value = +((owe * pl) / pc / (c.lltv * 0.5)).toPrecision(5);
-        renderFixed();
-      }
-    };
-  }
-
-  // quote facts
-  const atMat = q ? +ethers.formatUnits(q.size.amount_at_maturity, r.asset.decimals) : 0,
-    interest = q ? atMat - amt : 0;
-  $('fxSum').innerHTML = `
-    <div><dt>Fixed APR${q ? ' (incl. fees)' : ''}</dt><dd class="num fire">${q ? pct(+q.rate) : fx.qBusy ? '…' : '—'}</dd></div>
-    <div><dt>${borrow ? 'You owe at maturity' : 'You get at maturity'}</dt><dd class="num">${q ? fmtAmt(atMat) + ' ' + esc(r.asset.symbol) : '—'}</dd></div>
-    <div><dt>${borrow ? 'Interest cost' : 'Interest earned'}</dt><dd class="num ${borrow ? '' : 'pos'}">${q ? fmtAmt(interest) + ' ' + esc(r.asset.symbol) : '—'}</dd></div>
-    <div><dt title="How much your size moves the rate from the best offer">Rate impact</dt><dd class="num">${q ? (+q.rate_impact * 100).toFixed(2) + '%' : '—'}</dd></div>`;
-  const go = $('fxGo'),
-    colAmt = +$('fxCol').value || 0;
-  go.className = 'cta' + (borrow && levelOf(ltvUsed) === 'risky' ? ' warn' : '');
-  go.disabled =
-    terminalState.busy || (terminalState.account && (!q || (borrow && (!(colAmt > 0) || ltvUsed > 1))));
-  go.textContent = terminalState.busy
-    ? 'Confirm in your wallet…'
-    : !terminalState.account
-      ? 'Connect wallet'
-      : !(amt > 0)
-        ? 'Enter an amount'
-        : fx.qErr
-          ? fx.qErr
-          : !q
-            ? 'Getting a fixed quote…'
-            : borrow && !(colAmt > 0)
-              ? `Enter ${c?.symbol || 'collateral'} to post`
-              : borrow && ltvUsed > 1
-                ? 'Over the limit: post more collateral'
-                : `${borrow ? 'Borrow' : 'Lend'} ${fmtAmt(amt)} ${r.asset.symbol} at ${pct(+q.rate)} fixed`;
-  go.onclick = !terminalState.account ? connect : fxOpen;
-  fxRequote(); // no-op unless the side, maturity or amount changed
-  $('fxFine').textContent =
-    `Rate locked until ${fxDate(r.maturesAt)} (${Math.ceil(fxDays(r.maturesAt))} days). ${borrow ? 'Repay any time: early at the market rate, at maturity at par.' : 'Exit early at the market rate, or redeem 1:1 at maturity.'} Tenor's signed rate holds 5 minutes.`;
-}
-
-function renderFxTable(rows, sel) {
-  $('fxCount').textContent = rows.length ? `· ${rows.length}` : '';
-  $('fxRows').innerHTML =
-    rows
-      .map(
-        (r) => `<tr class="${sel && fxKey(r) === fxKey(sel) ? 'sel' : ''}">
-      <td class="proto"><b>${esc(r.asset.symbol)} · ${esc(r.chain)}</b><span>backed by ${esc(fxBacked(r))}</span></td>
-      <td class="hide-sm">${fxDate(r.maturesAt)} <span class="mat">${Math.ceil(fxDays(r.maturesAt))}d</span></td>
-      <td class="r num">${fxSideOk(r, 'lend') ? `<b class="pos">${pct(r.lendRate)}</b>` : '<span class="muted">—</span>'}</td>
-      <td class="r num">${fxSideOk(r, 'borrow') ? `<b>${pct(r.borrowRate)}</b>` : '<span class="muted">—</span>'}</td>
-      <td class="r num hide-sm hide-md">${r.lendLiq >= FX_MIN_LIQ ? fmtAmt(r.lendLiq) : '—'}</td><td class="r num hide-sm hide-md">${r.borrowLiq >= FX_MIN_LIQ ? fmtAmt(r.borrowLiq) : '—'}</td>
-      <td class="r"><button class="btn btn-sm" data-fk="${fxKey(r)}">${sel && fxKey(r) === fxKey(sel) ? 'Selected' : 'Select'}</button></td></tr>`,
-      )
-      .join('') ||
-    `<tr><td colspan="7" class="empty">${data.errors?.['Tenor fixed'] ? 'Tenor data unavailable. Retrying…' : data.pending?.includes('fixed') ? 'Loading Tenor quotes…' : 'No fixed-rate liquidity right now.'}</td></tr>`;
-  document.querySelectorAll('button[data-fk]').forEach(
-    (b) =>
-      (b.onclick = () => {
-        fx.key = b.dataset.fk;
-        const r = fxSel();
-        if (r && !fxSideOk(r, fx.side)) fx.side = fx.side === 'lend' ? 'borrow' : 'lend';
-        fx.qKey = '';
-        fx.tried = '';
-        renderFixed();
-        fxRequote();
-        $('fxGrid').scrollIntoView({ behavior: 'smooth' });
-      }),
-  );
+  return mine;
 }
 
 // ---------- positions (Tenor indexes Base, Ethereum, Arc) ----------
@@ -302,13 +149,19 @@ async function fxFetchPositions(addr, onError = () => {}) {
   });
   return res.flatMap((x) => (x.status === 'fulfilled' ? x.value : [])).filter((p) => p.status !== 'closed');
 }
+export function resetFixed() {
+  fx = { positions: [], posFor: null, posBusy: false };
+  publish();
+}
+const publish = () => fixedStore.set({ positions: fx.positions, loading: fx.posBusy, delayed: fx.failed || [] });
 async function fxLoadPositions() {
   if (!terminalState.account) {
     fx.positions = [];
-    return renderFxPositions();
+    return publish();
   }
   fx.posBusy = true;
   fx.posFor = terminalState.account;
+  publish();
   const failed = [];
   const revision = terminalState.walletRevision,
     found = await fxFetchPositions(terminalState.account, (name) => failed.push(name));
@@ -316,62 +169,40 @@ async function fxLoadPositions() {
   fx.failed = failed;
   fx.positions = [...found, ...fx.positions.filter((p) => failed.includes(TENOR_NAME[p.chain_id]))];
   fx.posBusy = false;
-  renderFixed();
+  publish();
   features.homeDirty?.();
 }
-function renderFxPositions() {
-  $('fxPosNote').textContent = fx.posBusy
-    ? '· loading…'
-    : fx.failed?.length
-      ? 'Delayed on ' + fx.failed.join(', ') + '. Showing last known positions.'
-      : '';
-  $('fxPos').innerHTML = !terminalState.account
-    ? '<p class="empty" style="padding:14px 20px">Connect your wallet to see your fixed-rate lends and loans. <button class="link" data-action="connect">Connect wallet</button></p>'
-    : !fx.positions.length && fx.failed?.length
-      ? '<p class="empty">Some balances are unavailable. Refresh before trading.</p>'
-      : !fx.positions.length
-        ? '<p class="empty" style="padding:14px 20px">No fixed-rate positions on Base, Ethereum or Arc yet.</p>'
-        : fx.positions
-            .map((p, i) => {
-              const t = fxTok(p.token, p.chain_id),
-                lend = p.side === 'lend',
-                b = p.balance || {},
-                now = fxAmtOf(b.current_value, t),
-                atMat = fxAmtOf(b.amount_at_maturity, t);
-              const col = (p.collateral || [])
-                .map((c) => {
-                  const ct = fxTok(c.token, p.chain_id);
-                  return `${fmtAmt(fxAmtOf(c.amount, ct))} ${esc(ct.symbol)}`;
-                })
-                .join(', ');
-              const matured = ['matured', 'redeemable'].includes(p.status),
-                repaid = p.status === 'repaid';
-              const act = lend
-                ? matured
-                  ? ['redeem', 'Redeem']
-                  : ['resell', 'Exit early']
-                : repaid
-                  ? ['withdraw', 'Withdraw collateral']
-                  : ['repay', matured ? 'Repay & withdraw' : 'Repay early'];
-              return `<div class="fxp"><div><b>${lend ? 'Lend' : 'Borrow'} ${esc(t.symbol)}</b> <span class="side-tag ${lend ? 'long' : 'short'}">${esc(p.status.toUpperCase())}</span><small>${esc(TENOR_NAME[p.chain_id] || p.chain_id)} · matures ${p.matures_at ? fxDate(p.matures_at) : '—'}</small></div>
-        <div><small>${lend ? 'Worth now' : 'Owed now'}</small><b class="num">${fmtAmt(now)}</b></div><div><small>At maturity</small><b class="num">${fmtAmt(atMat)}</b></div>
-        <div><small>${lend ? 'Fixed' : 'Collateral'}</small><b class="num">${lend ? (p.cost_basis?.rate ? pct(+p.cost_basis.rate) : 'locked') : col || '—'}</b>${p.health ? `<small class="lv-${p.health.is_healthy ? 'safe' : 'over'}">health ${p.health.ltv ? pct(+p.health.ltv) + ' LTV' : ''}</small>` : ''}</div>
-        <span class="acts"><button class="btn btn-sm" data-fp="${i}" data-a="${act[0]}" ${terminalState.busy ? 'disabled' : ''}>${act[1]}</button></span></div>`;
-            })
-            .join('');
-  document
-    .querySelectorAll('button[data-fp]')
-    .forEach((b) => (b.onclick = () => fxManage(fx.positions[+b.dataset.fp], b.dataset.a)));
+// Called with every drawing of Earn and Borrow. Reads once per wallet.
+export function readFixed() {
+  if (terminalState.account === fx.posFor || fx.posBusy) return;
+  if (!terminalState.account) fx.posFor = null;
+  void fxLoadPositions();
+}
+// What a position can do next, by side and status.
+export function fxAction(p) {
+  const matured = ['matured', 'redeemable'].includes(p.status);
+  if (p.side === 'lend') return matured ? ['redeem', 'Redeem'] : ['resell', 'Exit early'];
+  if (p.status === 'repaid') return ['withdraw', 'Withdraw collateral'];
+  return ['repay', matured ? 'Repay and withdraw' : 'Repay early'];
 }
 
 // ---------- actions: Tenor prepares, the wallet signs ----------
-async function fxRun(chainId, path, body, what) {
+const redraw = () => renderActive(document.body.dataset.view);
+// wrap: [token, amount] that has to be there as WETH before Tenor looks.
+async function fxRun(chainId, path, body, what, wrap) {
+  if (terminalState.busy || terminalState.batch) return;
+  let done = false;
   terminalState.busy = true;
-  renderFixed();
+  redraw();
   try {
     await switchChain(chainId);
     const s = await signer(),
       me = await s.getAddress();
+    if (wrap && wrapsEth(chainId, wrap[0])) {
+      const token = new ethers.Contract(wrap[0].address, ERC20, s),
+        missing = wrap[1] - (await token.balanceOf(me));
+      if (missing > 0n) await send(`Wrap ${ethers.formatEther(missing)} ETH`, token, 'deposit', [], missing);
+    }
     log(`Preparing ${what} with Tenor…`);
     const request = {
       chain_id: chainId,
@@ -403,32 +234,32 @@ async function fxRun(chainId, path, body, what) {
     await flushBatch(p.summary);
     terminalState.busy = false;
     log(`${p.summary}: done.`, 'ok');
+    done = true;
   } catch (e) {
     terminalState.batch = null;
     terminalState.busy = false;
     log(userError(e), 'bad');
   }
   terminalState.busy = false;
-  fx.posFor = null;
-  fx.qKey = '';
-  fx.tried = '';
-  renderFixed();
-  fxRequote();
-  setTimeout(fxLoadPositions, 4000); // Tenor indexes after a confirmation
+  quoted = {};
+  redraw();
+  // Tenor lists it a moment after the confirmation.
+  setTimeout(() => {
+    fx.posFor = null;
+    readFixed();
+  }, 4000);
+  return done;
 }
-function fxOpen() {
-  const r = fxSel(),
-    amt = $('fxAmt').value,
-    principal = ethers.parseUnits(amt, r.asset.decimals).toString();
-  const body = { maturity_id: r.maturityId, size: { principal } };
-  if (fx.side === 'borrow') {
-    const c = r.collaterals.find((x) => x.address === $('fxColTok').value);
-    body.deposit_collateral = {
-      token: c.address,
-      amount: ethers.parseUnits($('fxCol').value, c.decimals).toString(),
-    };
+export function openFixed(r, side, text, collateral) {
+  const amount = ethers.parseUnits(text, r.asset.decimals),
+    body = { maturity_id: r.tx.vault, size: { principal: String(amount) } };
+  let wrap = side === 'lend' && [r.asset, amount];
+  if (side === 'borrow') {
+    const locked = ethers.parseUnits(collateral, r.collateral.decimals);
+    body.deposit_collateral = { token: r.collateral.address, amount: String(locked) };
+    wrap = [r.collateral, locked];
   }
-  fxRun(r.chainId, `/v1/${fx.side}/prepare`, body, `${fx.side} ${amt} ${r.asset.symbol} fixed`);
+  return fxRun(r.chainId, `/v1/${side}/prepare`, body, `${side} ${text} ${r.asset.symbol} fixed`, wrap);
 }
 function fxManage(p, a) {
   const col = (p.collateral || [])[0],
@@ -452,36 +283,46 @@ function fxManage(p, a) {
     );
 }
 
+// The collateral's price at which the loan is closed.
+function liquidation(p, token) {
+  const c = (p.collateral || [])[0],
+    offer = (data.fixed || []).find((f) => f.chainId === p.chain_id && f.maturityId === p.maturity_id),
+    limit = c && offer?.collaterals.find((t) => same(t.address, fxTok(c.token, p.chain_id).address))?.lltv,
+    amount = c && fxAmtOf(c.amount, fxTok(c.token, p.chain_id));
+  if (p.side === 'lend' || !limit || !amount) return null;
+  return (fxAmtOf(p.balance?.amount_at_maturity, token) * (priceOf(token) || 1)) / (amount * limit);
+}
+
 // ---------- wiring ----------
-document.querySelectorAll('#fxSide button').forEach(
-  (b) =>
-    (b.onclick = () => {
-      fx.side = b.dataset.v;
-      fx.qKey = '';
-      fx.tried = '';
-      renderFixed();
-      fxRequote();
-    }),
-);
-$('fxMats').onclick = (e) => {
-  const b = e.target.closest('[data-k]');
-  if (b && !b.disabled) {
-    fx.key = b.dataset.k;
-    fx.qKey = '';
-    fx.tried = '';
-    renderFixed();
-    fxRequote();
-  }
-};
-$('fxAmt').oninput = () => {
-  renderFixed();
-  fxRequote();
-};
-$('fxCol').oninput = $('fxColTok').onchange = () => renderFixed();
-$('fxChange').onclick = $('fxMkt').onclick = () => $('fxMarketsP').scrollIntoView({ behavior: 'smooth' });
-$('fxRefresh').onclick = () => {
-  fx.posFor = null;
-  fxLoadPositions();
+export const fixedActions = {
+  describe(p) {
+    const token = fxTok(p.token, p.chain_id),
+      [step, action] = fxAction(p),
+      locked = (p.collateral || []).map((c) => {
+        const t = fxTok(c.token, p.chain_id);
+        return fmtAmt(fxAmtOf(c.amount, t)) + ' ' + t.symbol;
+      });
+    return {
+      key: [p.chain_id, p.maturity_id, p.side].join(':'),
+      name: (p.side === 'lend' ? 'Lending ' : 'Borrowing ') + token.symbol,
+      locked: locked.join(', '),
+      until: p.matures_at ? fxDate(p.matures_at) : '—',
+      chain: TENOR_NAME[p.chain_id] || String(p.chain_id),
+      symbol: token.symbol,
+      now: fmtAmt(fxAmtOf(p.balance?.current_value, token)) + ' ' + token.symbol,
+      final: fmtAmt(fxAmtOf(p.balance?.amount_at_maturity, token)) + ' ' + token.symbol,
+      rate: p.cost_basis?.rate || null,
+      liquidation: liquidation(p, token),
+      action,
+      hint: {
+        redeem: 'It has ended. Take out the full amount.',
+        resell: 'Leaving early sells it at the market price.',
+        withdraw: 'The loan is repaid. Your collateral is free.',
+        repay: 'Repays all of it and returns your collateral.',
+      }[step],
+    };
+  },
+  manage: (p) => fxManage(p, fxAction(p)[0]),
 };
 
-export { renderFixed, fxSel, fx, fxFetchPositions, fxTok, fxAmtOf, TENOR_NAME, fxDate };
+export { fxFetchPositions, fxTok, fxAmtOf, TENOR_NAME, fxDate };

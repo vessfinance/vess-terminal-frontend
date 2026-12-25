@@ -1,32 +1,62 @@
 import { setPicker } from './picker.js';
-import { repayAdapter, repayAave, prepareRepayment, runRepayment } from './repay.js';
-import { merklRate } from './merkl.js';
 import { fmtUsd, money, pct, heat } from './format.js';
-import { borrowStore } from './stores.js';
+import { borrowStore, loansStore } from './stores.js';
+import { readFunds, totalHeld } from './funds.js';
+import {
+  assetOf,
+  assetOptions,
+  ETH_GAS,
+  exampleOf,
+  floorTo,
+  heldIn,
+  isNativeToken,
+  kindOf,
+  priceOf,
+  spendable,
+  wrapsEth,
+} from './assets.js';
 import { ethers } from 'ethers';
 import { terminalState } from './state.js';
 import { features, $ } from './shared.js';
 import { activityStore, statusStore } from './stores.js';
-import { openFunding, Funding } from './funding.js';
-import { apiJson, withRpc, measure, userError, deadline, timing, reviewAction, venueFetch } from './runtime.js';
+import { Funding } from './funding.js';
+import { apiJson, withRpc, measure, userError, deadline, timing, reviewAction } from './runtime.js';
 import { walletProvider, connect, signer } from './wallet.js';
 import { checkWallet, openBatch, flushBatch } from './transactions.js';
-import { validateMarket, validateKyber } from './safety.js';
+import { isPinned, validateMarket } from './safety.js';
 import { loadDeposits, renderLend } from './lend.js';
-import { loadPT, renderPT } from './pt.js';
-import { LEV, levStats, maxLeverage, planLegs, targetDebt } from './lev.js';
+import { loadPT, ptS, renderPT } from './pt.js';
+import {
+  asLoan,
+  COMET,
+  isNativeAsset,
+  lender,
+  payable,
+  pooled,
+  SPOKE,
+  targetOf,
+  VTOKEN,
+  VENUS,
+  EVAULT,
+  EVC,
+  EVC_AT,
+  CURVE,
+  TROVES,
+  trovesOf,
+} from './lenders.js';
+import { renderLev } from './leverage.js';
 import { pp, renderPerps } from './perps.js';
 import { op, renderOptions } from './options.js';
 import { VENUES } from './venues.js';
-import { renderHome } from './home.js';
-import { renderFixed } from './fixed.js';
+import { batched } from './multicall.js';
+import { dropFound, elsewhere, noteRead, renderHome, scanEverywhere, scanning } from './home.js';
+import { fixedQuote, fixedRows, inTerm, openFixed, readFixed, termsOf } from './fixed.js';
+import { bring, needOf } from './need.js';
 import { renderSwap, img, networkLogo } from './swap.js';
 
 const NATIVE = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
-// chains whose gas token is ETH, so ETH can be wrapped into WETH; elsewhere the user must already hold WETH
-const ETH_GAS = new Set([1, 10, 8453, 42161, 59144, 534352, 324, 1868, 57073, 130, 4326]);
 const SAFE = 0.8; // warn above 80% of the protocol limit (Morpho's limit is its liquidation LTV)
-let data = { rates: [] };
+let data = { rates: [], loans: [] };
 
 const esc = (s) =>
   String(s ?? '').replace(
@@ -45,35 +75,67 @@ let stepTimer;
 const log = (msg, cls = '') => {
   const t = $('step');
   clearTimeout(stepTimer);
-  const text =
-    terminalState.busy && cls !== 'bad' ? msg.replace(/: confirm in wallet…$/, ': confirm in your wallet') : msg;
+  // Only a plain message is a step still running. A result says how it ended, so it has no spinner and goes away,
+  // also when the page is still finishing up behind it.
+  const running = terminalState.busy && !cls;
+  const text = running ? msg.replace(/: confirm in wallet…$/, ': confirm in your wallet') : msg;
   t.className = 'show ' + cls;
-  t.innerHTML =
-    (terminalState.busy && cls !== 'bad' ? '<span class="spin"></span>' : '') + `<span>${esc(text)}</span>`;
-  if (!terminalState.busy || cls === 'bad')
-    stepTimer = setTimeout(() => (t.className = cls), cls === 'bad' ? 9000 : 4000);
+  t.innerHTML = (running ? '<span class="spin"></span>' : '') + `<span>${esc(text)}</span>`;
+  if (!running) stepTimer = setTimeout(() => (t.className = cls), cls === 'bad' ? 9000 : 4000);
 };
-// borrow() calls this when it finishes: bring the new loan into view
-function showTab(t) {
-  $('tab-' + t)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-}
-
-function candidates() {
-  const want = $('asset').value,
-    amt = +$('amount').value || 0,
-    chain = $('chain').value;
-  return data.rates.filter(
-    (r) =>
-      (want === 'USDT' ? isUsdt(r.asset.symbol) : r.asset.symbol === want) &&
-      (!chain || String(r.chainId) === chain) &&
-      (r.liquidityUsd == null || r.liquidityUsd >= amt),
+const MIN_LOAN_LIQUIDITY = 25_000;
+// The pair on the Borrow screen: what you lock, and what you take out against it.
+const borrowPair = () => {
+  const open = data.loans.filter((r) => !r.full);
+  const collaterals = assetOptions(
+    open.filter((r) => !(r.liquidityUsd < MIN_LOAN_LIQUIDITY)),
+    (r) => r.collateral,
+    (a, b) => a < b,
   );
-}
-const colUsd = () => (+$('collateral').value || 0) * (data.ethUsd || 0);
-const yourLtv = (r) => {
-  const c = colUsd();
-  return c ? (+$('amount').value || 0) / c : Infinity;
+  const lock =
+    terminalState.lockWant ||
+    (collaterals[0]?.usd > 0 && collaterals[0].value) ||
+    (collaterals.some((c) => c.value === 'ETH') ? 'ETH' : collaterals[0]?.value) ||
+    'ETH';
+  const rows = open.filter((r) => assetOf(r.collateral.symbol) === lock);
+  const assets = assetOptions(
+    rows.filter((r) => !(r.liquidityUsd < MIN_LOAN_LIQUIDITY)),
+    (r) => r.asset,
+    (a, b) => a < b,
+  );
+  const debt = assets.some((a) => a.value === terminalState.debtWant)
+    ? terminalState.debtWant
+    : assets.find((a) => a.value === 'USDC')?.value || assets[0]?.value || 'USDC';
+  // The same pair with the rate locked until a date.
+  const dated = fixedRows('borrow', debt, lock),
+    terms = termsOf(dated, (list) => list.reduce((a, b) => (b.apy < a.apy ? b : a)));
+  if (!terms.some((t) => t.key === terminalState.borrowTerm)) terminalState.borrowTerm = null;
+  return { collaterals, assets, lock, debt, rows, dated, terms };
 };
+const num = (id) => +$(id).value || 0;
+// Worth of the collateral, and the loan as a share of it.
+const colUsd = (r) => num('collateral') * priceOf(r.collateral);
+const yourLtv = (r) => {
+  const c = colUsd(r);
+  return c ? (num('amount') * priceOf(r.asset)) / c : Infinity;
+};
+const debtFor = (r) => {
+  const worth = (colUsd(r) * targetLtv(r)) / (priceOf(r.asset) || 1);
+  if (priceOf(r.asset) > 100) return floorTo(worth, 4);
+  return worth >= 1000 ? Math.floor(worth) : Math.floor(worth * 100) / 100;
+};
+// Lenders for the pair that can pay out this much, cheapest first. Tiny markets quote rates nobody can use.
+function candidates(term = terminalState.borrowTerm) {
+  const pair = borrowPair(),
+    { debt } = pair,
+    rows = term ? pair.dated.filter(inTerm(term)).sort((a, b) => a.apy - b.apy) : pair.rows,
+    chain = $('chain').value;
+  return rows.filter((r) => {
+    if (assetOf(r.asset.symbol) !== debt || (chain && String(r.chainId) !== chain)) return false;
+    const amount = terminalState.debtAuto ? debtFor(r) : num('amount');
+    return r.liquidityUsd == null || r.liquidityUsd >= Math.max(amount * priceOf(r.asset), MIN_LOAN_LIQUIDITY);
+  });
+}
 // share of the protocol's limit the loan would use
 // Position risk scale from mint to rose.
 // n segments, lit up to the share of the limit used; `mark` outlines the 80% warning segment
@@ -90,131 +152,131 @@ function risk(r) {
   return { used, level, label: { safe: 'Lower risk', ok: 'Moderate', risky: 'Risky', over: 'Over limit' }[level] };
 }
 
-// Suggested collateral: the loan uses about half of what the best market allows, at today's ETH price.
-// Recomputed on every render (so every rate refresh) until the user types their own amount.
+// Until the slider or the amount is touched, the loan uses about half of what the market allows.
 const TARGET = 0.5;
-
-const suggest = (best) => {
-  const amt = +$('amount').value || 0;
-  return best && data.ethUsd && amt ? Math.ceil((amt / (data.ethUsd * best.ltv * TARGET)) * 1e4) / 1e4 : 0;
-};
-function useSuggested() {
-  terminalState.colAuto = true;
-  render();
-}
+const targetLtv = (r) => Math.min(terminalState.ltv ?? r.ltv * TARGET, r.ltv - 0.01);
 
 function render() {
-  const list = candidates(),
-    best = terminalState.borrowKey ? list.find((r) => mkey(r) === terminalState.borrowKey) : list[0],
-    amt = +$('amount').value || 0,
-    sym = $('asset').value;
-  const sug = suggest(best);
-  if (terminalState.colAuto && sug) $('collateral').value = sug;
-  const c = colUsd(),
-    col = +$('collateral').value || 0;
-  $('colTag').hidden = !terminalState.colAuto;
-  $('colHint').innerHTML = !data.ethUsd
-    ? ''
-    : !c
-      ? 'Enter how much ETH to lock.'
-      : terminalState.colAuto
-        ? `≈ <b>${money(c)}</b>. Sized so your loan uses half the limit; updates with the ETH price.`
-        : `≈ <b>${money(c)}</b>.${sug && Math.abs(sug - col) > 1e-6 ? ` <button class="link" data-action="suggest">Use suggested ${sug} ETH</button>` : ''}`;
-
-  $('statRate').textContent = list.length ? pct(list[0].apy) : '—';
-  $('statMarkets').textContent = data.rates.length || '—';
-  $('statNets').textContent = new Set(data.rates.map((r) => r.chainId)).size || '—';
-
-  if (best) {
-    const k = risk(best),
-      fin = isFinite(k.used) && amt > 0,
-      blocked = k.level === 'over' || !(amt > 0),
-      p = esc(best.protocol);
-    const liq = data.ethUsd * k.used,
-      fall = 1 - k.used;
-    $('best').innerHTML = `
-      <div class="q-top"><span>${terminalState.borrowKey ? 'Selected market' : 'Cheapest for ' + esc(amt.toLocaleString()) + ' ' + esc(sym)}</span><span>${terminalState.borrowKey ? esc(best.market) : 'best of ' + list.length}</span></div>
-      <div class="q-main"><div class="q-apy num fire">${pct(best.apy)}</div>
-        <div class="q-who"><b>${p}</b><span>on ${esc(best.chain)} · per year, variable</span></div></div>
-      ${merklRate(best)}
-      <dl class="facts">
-        <div><dt>Interest per year</dt><dd class="num">${money(amt * best.apy)}</dd></div>
-        <div><dt>Max you could borrow</dt><dd class="num">${c ? money(c * best.ltv) : '—'}</dd></div>
-        <div><dt>Liquidated if ETH hits</dt><dd class="num lv-${k.level}">${fin && fall > 0 ? '≈ ' + money(liq) : fin ? 'now' : '—'}</dd></div>
-        <div><dt>Available to lend</dt><dd class="num">${fmtUsd(best.liquidityUsd)}</dd></div>
-      </dl>
-      <div class="risk"><div class="risk-row"><span>Loan uses <b class="num">${fin ? Math.round(k.used * 100) + '%' : '—'}</b> of the limit</span><b class="lv-${k.level}">${k.label}</b></div>
-        <div class="gauge" aria-hidden="true">${gauge(fin ? k.used : NaN, 28, true)}</div>
-        <div class="gauge-scale" aria-hidden="true"><span>Safe</span><span>80%</span><span>Limit</span></div></div>
-      ${
-        k.level === 'risky'
-          ? `<p class="note warn">Close to the limit: a ${Math.round(fall * 100)}% drop in ETH would trigger liquidation.</p>`
-          : k.level === 'over' && amt > 0
-            ? `<p class="note over">More than ${p} allows for ${esc(col.toLocaleString())} ETH. Borrow less or lock more ETH.</p>`
-            : fin
-              ? `<p class="note">ETH can fall ${Math.round(fall * 100)}% from ${money(data.ethUsd)} before liquidation.</p>`
-              : ''
-      }
-      <button class="cta ${k.level === 'risky' ? 'warn' : ''}" data-i="0" ${blocked ? 'disabled' : ''}>${terminalState.busy ? 'Waiting for your wallet…' : k.level === 'over' ? 'Borrow less or lock more ETH' : !(amt > 0) ? 'Enter an amount' : `Borrow ${esc(amt.toLocaleString())} ${esc(best.asset.symbol)} on ${p}`}</button>
-      <p class="fine">You'll confirm 1–4 steps in your wallet. Network fees extra.</p>`;
-  } else {
-    $('best').innerHTML = terminalState.borrowKey
-      ? '<p class="empty">Selected market unavailable for this amount. Change the amount or network, or choose another market.</p>'
-      : data.rates.length
-        ? `<p class="empty">No market can lend ${esc(amt.toLocaleString())} ${esc(sym)}${$('chain').value ? ' on this network' : ''}. Try a smaller amount${$('chain').value ? ' or all networks' : ''}.</p>`
-        : `<p class="empty">Checking every market for the cheapest rate…</p>`;
+  if (document.body.dataset.view === 'borrow') {
+    readFunds(render);
+    readFixed();
+    scanEverywhere();
   }
-
-  $('ratesCount').textContent = list.length ? `· ${list.length}` : '';
+  const pair = borrowPair(),
+    both = [...pair.rows, ...pair.dated],
+    held = heldIn(both, (r) => r.collateral),
+    most = held && Object.keys(held).sort((a, b) => held[b] - held[a])[0],
+    max = most ? floorTo(spendable(both, (r) => r.collateral, most)) : 0;
+  // Start from what the wallet holds. An edited amount stays.
+  if (!terminalState.lockTouched && data.loans.length) $('collateral').value = max || exampleOf(pair.lock);
+  const list = candidates(),
+    col = num('collateral'),
+    // A lender whose smallest loan is larger than this one is not suggested.
+    works = (r) =>
+      (terminalState.debtAuto || yourLtv(r) <= r.ltv) &&
+      !(r.min > (terminalState.debtAuto ? debtFor(r) : num('amount'))),
+    top = list.find(works) || list[0],
+    near = held ? list.find((r) => works(r) && col > 0 && held[r.chainId] >= col) : null,
+    picked = terminalState.borrowKey ? list.find((r) => mkey(r) === terminalState.borrowKey) : null,
+    best = terminalState.borrowKey ? picked : near || top;
+  // What the same loan costs without a date, for comparing the two.
+  const free = terminalState.borrowTerm ? candidates(null) : list,
+    any = (held && free.find((r) => col > 0 && held[r.chainId] >= col)) || free[0];
+  if (terminalState.debtAuto && best) $('amount').value = debtFor(best);
+  const amt = num('amount'),
+    usd = best ? amt * priceOf(best.asset) : amt,
+    c = best ? colUsd(best) : 0,
+    k = best ? risk(best) : null,
+    fits = k && isFinite(k.used) && amt > 0;
+  const better = !terminalState.borrowKey && near && top !== near ? usd * (near.apy - top.apy) : 0;
   borrowStore.set({
     list,
-    amount: amt,
-    busy: terminalState.busy,
-    merklRate,
-    risks: list.map(risk),
-    execute: borrow,
+    pending: !data.loans.length,
     selected: best,
+    top,
+    picked: !!terminalState.borrowKey,
+    better: better > 5 ? better : 0,
+    amount: amt,
+    amountUsd: usd,
+    symbol: pair.debt,
+    lock: pair.lock,
+    collaterals: pair.collaterals,
+    assets: pair.assets,
+    collateral: col,
+    collateralUsd: c,
+    price: best ? priceOf(best.collateral) : 0,
+    ltv: best && isFinite(yourLtv(best)) ? yourLtv(best) : 0,
+    risk: k,
+    liquidation: fits && k.used < 1 ? usd / (col * (best.lt || best.ltv)) : null,
+    against: best && !dollarRisk(best) ? pair.debt : '',
+    held,
+    total: totalHeld(held),
+    max,
+    need: best && col > 0 ? needOf({ chainId: best.chainId, token: best.collateral, amount: col }) : null,
+    network: !!$('chain').value,
+    busy: terminalState.busy,
+    terms: pair.terms,
+    term: terminalState.borrowTerm,
+    any: any?.apy,
+    quote: best?.fixed && amt > 0 ? fixedQuote(best, 'borrow', amt, render) : null,
   });
-  const borrowButton = $('best').querySelector('button[data-i]');
-  if (borrowButton) {
-    if (terminalState.busy) borrowButton.disabled = true;
-    borrowButton.onclick = () => borrow(best);
-  }
   renderChainPicker();
-  const errs = Object.keys(data.errors || {})
-    .map((k) => `${k} unavailable`)
-    .join(', ');
   if (document.body.dataset.view === 'lev') renderLev();
-  $('status').innerHTML =
-    `Updated ${data.updatedAt ? new Date(data.updatedAt).toLocaleTimeString() : '—'} · refreshes every minute` +
-    (errs ? ` · <span class="lv-risky">${esc(errs)}</span>` : '');
 }
-
-// USDC/USDT toggle drives the hidden #asset select
-document.querySelectorAll('#borrow .seg button').forEach(
-  (b) =>
-    (b.onclick = () => {
-      terminalState.borrowKey = null;
-      $('asset').value = b.dataset.v;
-      document.querySelectorAll('#borrow .seg button').forEach((x) => {
-        x.classList.toggle('on', x === b);
-        x.setAttribute('aria-checked', x === b);
-      });
-      render();
-    }),
-);
+export const borrowActions = {
+  asset(symbol) {
+    terminalState.borrowKey = null;
+    terminalState.debtWant = symbol;
+    render();
+  },
+  lock(symbol) {
+    Object.assign(terminalState, { borrowKey: null, lockWant: symbol, lockTouched: false, debtAuto: true });
+    render();
+  },
+  ltv(value) {
+    terminalState.ltv = value;
+    terminalState.debtAuto = true;
+    render();
+  },
+  term(key) {
+    Object.assign(terminalState, { borrowKey: null, borrowTerm: key });
+    render();
+  },
+  select(market) {
+    if (terminalState.busy) return;
+    terminalState.borrowKey = market ? mkey(market) : null;
+    render();
+  },
+  borrow: () => borrow(borrowStore.get().selected),
+  // The loan on screen comes back for review once the money has arrived.
+  fund() {
+    const { need, selected: r } = borrowStore.get();
+    if (need)
+      bring(
+        need,
+        returnTo(r, ethers.parseUnits(need.missing.toFixed(r.collateral.decimals), r.collateral.decimals)),
+      );
+  },
+  close: (e) => closePosition(e),
+  after: loanAfter,
+  keyOf: (r) => mkey(r),
+  manage: (e, action, text) => manageLoan(e, action, text),
+  refresh: () => loadPositions(),
+};
 
 // Network picker: drives the hidden #chain select; lists each network's cheapest rate for this amount, cheapest first
 function renderChainPicker() {
   const sel = $('chain'),
-    want = $('asset').value,
-    amt = +$('amount').value || 0;
+    pair = borrowPair(),
+    { debt } = pair,
+    rows = terminalState.borrowTerm ? pair.dated.filter(inTerm(terminalState.borrowTerm)) : pair.rows,
+    usd = num('amount');
   const cheapest = (id) => {
-    const rs = data.rates.filter(
+    const rs = rows.filter(
       (r) =>
-        (want === 'USDT' ? isUsdt(r.asset.symbol) : r.asset.symbol === want) &&
+        assetOf(r.asset.symbol) === debt &&
         (!id || String(r.chainId) === id) &&
-        (r.liquidityUsd == null || r.liquidityUsd >= amt),
+        (r.liquidityUsd == null || r.liquidityUsd >= Math.max(usd, MIN_LOAN_LIQUIDITY)),
     );
     return rs.length ? Math.min(...rs.map((r) => r.apy)) : null;
   };
@@ -249,18 +311,33 @@ async function load() {
     const next = await apiJson('/api/rates');
     ratesUnavailable = false;
     if (!Array.isArray(next.rates)) throw new Error(next.error?.message || 'Invalid rates response');
-    const ptArrived = !data.pt?.length && next.pt?.length;
+    const ptArrived = (!data.pt?.length && next.pt?.length) || (!data.pts?.length && next.pts?.length);
     if (terminalState.account && !data.rates.length && next.rates.length) features.homeDirty?.();
+    // Only markets whose contracts this build knows can be used, so only those are listed.
+    next.loans = (next.loans || next.rates).filter(isPinned);
+    next.lend = (next.lend || []).filter(isPinned);
+    // Sources name networks differently.
+    for (const r of [
+      ...next.rates,
+      ...next.loans,
+      ...next.lend,
+      ...(next.pt || []),
+      ...(next.pts || []),
+      ...(next.fixed || []),
+    ])
+      r.chain = CHAINS[r.chainId] || r.chain;
     data = next;
     if (FORK) {
       data.rates = data.rates.filter((r) => r.chainId === 1);
-      data.lend = (data.lend || []).filter((r) => r.chainId === 1);
+      data.loans = data.loans.filter((r) => r.chainId === 1);
+      data.lend = data.lend.filter((r) => r.chainId === 1);
       data.pt = (data.pt || []).filter((r) => r.chainId === 1);
+      data.pts = (data.pts || []).filter((r) => r.chainId === 1);
       data.fixed = (data.fixed || []).filter((r) => r.chainId === 1);
     } // the fork only copies Ethereum
     const sel = $('chain'),
       cur = sel.value;
-    const chains = [...new Map(data.rates.map((r) => [r.chainId, r.chain])).entries()].sort((a, b) =>
+    const chains = [...new Map(data.loans.map((r) => [r.chainId, r.chain])).entries()].sort((a, b) =>
       a[1].localeCompare(b[1]),
     );
     sel.innerHTML =
@@ -279,7 +356,6 @@ async function load() {
   } catch (e) {
     ratesUnavailable = true;
     sourceStatus();
-    $('status').innerHTML = `<span class="lv-over">Can't reach the rates server: ${esc(e.message)}</span>`;
   } finally {
     loadingRates = false;
     const delay = data.pending?.length ? 3000 : 60_000;
@@ -351,8 +427,6 @@ const CHAINS = {
 };
 const chainLabel = (id) => CHAINS[id] || 'chain ' + id;
 
-$('refreshPos').onclick = loadPositions;
-
 // ?fork: local anvil fork of Ethereum on chain 31337, added to the wallet as its own network
 // (MetaMask won't keep a custom RPC on its built-in Ethereum network). Page treats 31337 as Ethereum.
 const FORK = new URLSearchParams(location.search).has('fork') ? 31337 : 0;
@@ -422,9 +496,9 @@ async function ensureCollateral(s, r, amt, spender, approveAmt = amt) {
     t = new ethers.Contract(r.collateral.address, ERC20, s);
   const bal = await t.balanceOf(me);
   if (bal < amt) {
-    if (!ETH_GAS.has(r.chainId))
+    if (!wrapsEth(r.chainId, r.collateral))
       throw new Error(
-        `Need ${ethers.formatEther(amt - bal)} more ${r.collateral.symbol} on ${r.chain} (gas token isn't ETH, can't wrap).`,
+        `Need ${ethers.formatUnits(amt - bal, r.collateral.decimals)} more ${r.collateral.symbol} on ${r.chain}.`,
       );
     await send(`Wrap ${ethers.formatEther(amt - bal)} ETH`, t, 'deposit', [], amt - bal);
   }
@@ -432,7 +506,7 @@ async function ensureCollateral(s, r, amt, spender, approveAmt = amt) {
 }
 // Undo the wrap: WETH -> ETH, on chains where ETH is the gas token
 async function unwrap(s, r, amt) {
-  if (!ETH_GAS.has(r.chainId) || same(r.collateral.address, NATIVE) || amt === 0n) return;
+  if (!wrapsEth(r.chainId, r.collateral) || amt === 0n) return;
   await send(
     `Unwrap ${ethers.formatEther(amt)} WETH to ETH`,
     new ethers.Contract(r.collateral.address, ERC20, s),
@@ -447,7 +521,7 @@ async function collateralShortfall(r, required, owner) {
     if (same(r.collateral.address, NATIVE)) return required - (await p.getBalance(owner));
     const token = new ethers.Contract(r.collateral.address, ERC20, p);
     const missing = required - (await token.balanceOf(owner));
-    if (missing <= 0n || !ETH_GAS.has(r.chainId)) return missing;
+    if (missing <= 0n || !wrapsEth(r.chainId, r.collateral)) return missing;
     return missing - (await p.getBalance(owner));
   };
   const wallet = walletProvider();
@@ -468,11 +542,12 @@ async function collateralShortfall(r, required, owner) {
 // Only restore display inputs. Borrowing always requires a new click and fresh checks.
 export function reviewBorrow(job) {
   const { key, amount, col } = job.borrow;
-  const market = data.rates.find(
+  const market = data.loans.find(
     (r) =>
       mkey(r) === key &&
       r.chainId === job.target?.chainId &&
-      Funding.matches(r.collateral.address, job.target.address),
+      (Funding.matches(r.collateral.address, job.target.address) ||
+        (wrapsEth(r.chainId, r.collateral) && isNativeToken(job.target))),
   );
   if (
     !market ||
@@ -484,24 +559,28 @@ export function reviewBorrow(job) {
   selectBorrowMarket(market, amount, col);
   location.hash = 'borrow';
   render();
-  requestAnimationFrame(() => $('best').scrollIntoView({ block: 'nearest' }));
   return true;
 }
 
 export function selectBorrowMarket(market, amount, col) {
-  const symbol = isUsdt(market.asset.symbol) ? 'USDT' : 'USDC';
   $('amount').value = amount;
   $('collateral').value = col;
-  terminalState.colAuto = false;
   $('chain').value = String(market.chainId);
-  $('asset').value = symbol;
-  for (const b of document.querySelectorAll('#borrow .seg button')) {
-    b.classList.toggle('on', b.dataset.v === symbol);
-    b.setAttribute('aria-checked', String(b.dataset.v === symbol));
-  }
-  terminalState.borrowKey = mkey(market);
+  Object.assign(terminalState, {
+    lockTouched: true,
+    debtAuto: false,
+    lockWant: assetOf(market.collateral.symbol),
+    debtWant: assetOf(market.asset.symbol),
+    borrowKey: mkey(market),
+  });
 }
 
+const returnTo = (r, missing) => ({
+  min: String(missing),
+  ...(!r.fixed && {
+    borrow: { key: mkey(r), amount: $('amount').value, col: $('collateral').value, symbol: r.asset.symbol },
+  }),
+});
 async function borrow(r) {
   if (terminalState.busy || terminalState.batch) return;
   if (!terminalState.account) {
@@ -512,7 +591,7 @@ async function borrow(r) {
     revision = terminalState.walletRevision;
   const amount = $('amount').value,
     col = $('collateral').value;
-  if (!(+amount > 0) || !(+col > 0)) return log('Enter a borrow amount and ETH collateral.', 'bad');
+  if (!(+amount > 0) || !(+col > 0)) return log('Enter what you lock and what you borrow.', 'bad');
   const l = yourLtv(r);
   if (l > r.ltv)
     return log(`LTV ${pct(l)} exceeds ${r.protocol}'s limit ${pct(r.ltv)}. Add collateral or borrow less.`, 'bad');
@@ -520,7 +599,7 @@ async function borrow(r) {
   render();
   renderPositions();
   try {
-    validateMarket(r);
+    if (!r.fixed) validateMarket(r);
     const colAmt = ethers.parseUnits(col, r.collateral.decimals),
       debt = ethers.parseUnits(amount, r.asset.decimals);
     const missing = await collateralShortfall(r, colAmt, owner);
@@ -540,11 +619,16 @@ async function borrow(r) {
     checkRequest();
     if (missing > 0n) {
       if (FORK) throw Error('Insufficient collateral on the local fork.');
-      const dest = Funding.wallet(r.protocol + ' collateral', r.chainId, r.collateral);
-      dest.min = missing.toString();
-      dest.borrow = { key: mkey(r), amount, col, symbol: r.asset.symbol };
-      dest.countsEth = ETH_GAS.has(r.chainId);
-      return openFunding(dest);
+      // The wallet's own answer, which can be fresher than what the page shows.
+      const need = {
+        chainId: r.chainId,
+        chain: r.chain,
+        token: r.collateral,
+        name: assetOf(r.collateral.symbol),
+        worth: +ethers.formatUnits(missing, r.collateral.decimals) * priceOf(r.collateral),
+        from: borrowStore.get().need?.from,
+      };
+      return bring(need, returnTo(r, missing));
     }
     if (l > r.ltv * SAFE) {
       const threshold = r.lt || r.ltv,
@@ -556,14 +640,20 @@ async function borrow(r) {
         ' · Health factor ' +
         factor.toFixed(2) +
         '\nEstimated liquidation at ' +
-        money(data.ethUsd / factor) +
-        ' per ETH, a ' +
+        money(priceOf(r.collateral) / factor) +
+        ' per ' +
+        assetOf(r.collateral.symbol) +
+        ', a ' +
         pct(drop) +
         ' drop. Interest and other positions can move this threshold.';
       if (!(await reviewAction('Review liquidation risk', message, 'Continue borrowing'))) return;
       checkRequest();
     }
 
+    if (r.fixed) {
+      terminalState.busy = false;
+      return void (await openFixed(r, 'borrow', amount, col));
+    }
     if (Number(await walletProvider().request({ method: 'eth_chainId' })) !== (FORK || r.chainId))
       await switchChain(r.chainId);
     const s = await signer(),
@@ -573,29 +663,24 @@ async function borrow(r) {
       `Borrowing ${amount} ${r.asset.symbol} on ${r.protocol} (${r.chain}) against ${col} ${r.collateral.symbol}`,
     );
     await openBatch(r.chainId, s);
-
-    if (r.tx.kind === 'aave') {
-      // Aave + Spark share the v3 Pool interface
-      const pool = new ethers.Contract(r.tx.pool, POOL, s);
-      await ensureCollateral(s, r, colAmt, r.tx.pool);
-      await send('Supply collateral', pool, 'supply', [r.collateral.address, colAmt, me, 0]);
-      await send(`Borrow ${r.asset.symbol}`, pool, 'borrow', [r.asset.address, debt, 2, 0, me]);
-    } else if (r.tx.kind === 'morpho') {
-      const m = new ethers.Contract(r.tx.morpho, MORPHO, s);
-      await ensureCollateral(s, r, colAmt, r.tx.morpho);
-      await send('Supply collateral', m, 'supplyCollateral', [r.tx.marketParams, colAmt, me, '0x']);
-      await send(`Borrow ${r.asset.symbol}`, m, 'borrow', [r.tx.marketParams, debt, 0, me, me]);
-    } else if (r.tx.kind === 'fluid') {
-      // one tx: nftId 0 opens a new position
-      const v = new ethers.Contract(r.tx.vault, FLUID_VAULT, s);
-      const native = same(r.collateral.address, NATIVE);
-      if (!native) await ensureCollateral(s, r, colAmt, r.tx.vault);
-      await send('Deposit + borrow', v, 'operate', [0, colAmt, debt, me], native ? colAmt : 0n);
+    const to = lender(r, s, me);
+    if (!isNativeAsset(r.collateral)) await ensureCollateral(s, r, colAmt, to.to);
+    if (to.open) await to.open(colAmt, debt);
+    else {
+      await to.prepare();
+      await to.supply(colAmt);
+      await to.enable();
+      await to.borrow(debt);
     }
+    // ETH is lent as WETH. It arrives as ETH.
+    await unwrap(s, asLoan(r), debt);
     await flushBatch('Borrow');
+    if (to.settled && !(await to.settled()))
+      throw Error(
+        r.protocol + ' did not give the loan. Your ' + assetOf(r.collateral.symbol) + ' is deposited there.',
+      );
     terminalState.busy = false;
     log(`Done. ${amount} ${r.asset.symbol} is in your wallet.`, 'ok');
-    showTab('positions');
   } catch (e) {
     terminalState.batch = null;
     log(userError(e), 'bad');
@@ -611,29 +696,142 @@ async function borrow(r) {
 // ponytail: only scans the chain the wallet is on; scan every chain via public RPCs if users lose track of positions
 // Loans (with their collateral) for `me` on one chain. p: any ethers provider for that chain, so the
 // wallet's own network (My loans) and the public-RPC scan of every chain (Home) share this.
-async function scanLoans(p, chainId, me) {
-  const rows = data.rates.filter((r) => r.chainId === chainId),
+async function scanLoans(provider, chainId, me) {
+  const p = batched(provider);
+  const rows = data.loans.filter((r) => r.chainId === chainId),
     found = [];
   const bal = (addr) => new ethers.Contract(addr, ERC20, p).balanceOf(me);
-  // Aave / Spark: one entry per (pool, borrowed asset); collateral is shared across the pool
+  // Lenders that count one account together: the biggest collateral names each loan, the rest is kept beside it.
+  const account = (cols, debts, rowOf) => {
+    const usd = (token, amount) => +ethers.formatUnits(amount, token.decimals) * priceOf(token);
+    const locked = cols
+      .filter((c) => c.amount > 0n)
+      .sort((a, b) => usd(b.token, b.amount) - usd(a.token, a.amount));
+    if (!locked.length) return;
+    const [main, ...others] = locked,
+      owed = debts.filter((d) => d.debt > 0n);
+    const sum = (list, amount) => list.reduce((all, x) => all + usd(x.token, x[amount]), 0);
+    for (const d of owed.length ? owed : [debts[0]]) {
+      const r = rowOf(main, d);
+      if (r)
+        found.push({
+          r,
+          debt: d.debt,
+          col: main.amount,
+          others,
+          otherCol: sum(others, 'amount'),
+          otherDebt: sum(
+            owed.filter((x) => x !== d),
+            'debt',
+          ),
+        });
+    }
+  };
+  // Aave / Spark: one entry per (pool, borrowed asset). Everything supplied to the pool backs every loan in it.
   await Promise.all(
     [...new Set(rows.filter((r) => r.tx.kind === 'aave').map((r) => r.tx.pool))].map(async (addr) => {
-      const pool = new ethers.Contract(addr, POOL, p),
+      const pool = new ethers.Contract(
+          addr,
+          [...POOL, 'function getUserEMode(address) view returns (uint256)'],
+          p,
+        ),
         acct = await pool.getUserAccountData(me);
       if (acct.totalCollateralBase === 0n && acct.totalDebtBase === 0n) return;
-      const pr = rows.filter((r) => r.tx.pool === addr);
-      const receipt = (await pool.getReserveData(pr[0].collateral.address)).aToken,
-        col = await bal(receipt);
-      const owed = (
-        await Promise.all(
-          pr.map(async (r) => {
-            const liability = (await pool.getReserveData(r.asset.address)).variableDebtToken;
-            return { r, col, receipt, liability, debt: await bal(liability) };
+      const mode = Number(await pool.getUserEMode(me).catch(() => 0));
+      // Without the pair's own mode the lower limit counts.
+      const pr = rows
+        .filter((r) => r.tx.pool === addr)
+        .map((r) => (r.tx.emode && r.tx.emode !== mode ? { ...r, ...r.tx.base } : r));
+      const tokens = (key) => [...new Map(pr.map((r) => [r[key].address.toLowerCase(), r[key]])).values()];
+      const worth = (c) => +ethers.formatUnits(c.amount, c.token.decimals) * priceOf(c.token);
+      const [cols, debts] = await Promise.all([
+        Promise.all(
+          tokens('collateral').map(async (token) => {
+            const receipt = (await pool.getReserveData(token.address)).aToken;
+            return { token, receipt, amount: await bal(receipt) };
           }),
-        )
-      ).filter((x) => x.debt > 0n);
-      if (owed.length) found.push(...owed);
-      else if (col > 0n) found.push({ r: pr[0], debt: 0n, col, receipt });
+        ),
+        Promise.all(
+          tokens('asset').map(async (token) => {
+            const liability = (await pool.getReserveData(token.address)).variableDebtToken;
+            return { token, liability, debt: await bal(liability) };
+          }),
+        ),
+      ]);
+      const locked = cols.filter((c) => c.amount > 0n).sort((a, b) => worth(b) - worth(a)),
+        owed = debts.filter((d) => d.debt > 0n);
+      const rowOf = (token, asset) =>
+        pr.find(
+          (r) => same(r.collateral.address, token.address) && (!asset || same(r.asset.address, asset.address)),
+        );
+      if (!locked.length) return;
+      const [main] = locked;
+      for (const d of owed) {
+        const r = rowOf(main.token, d.token);
+        if (r)
+          found.push({
+            r,
+            debt: d.debt,
+            col: main.amount,
+            receipt: main.receipt,
+            liability: d.liability,
+            others: locked.slice(1),
+            // The rest of the pool account, in dollars: other collateral and other loans.
+            otherCol: Math.max(0, Number(acct.totalCollateralBase) / 1e8 - worth(main)),
+            otherDebt: Math.max(
+              0,
+              Number(acct.totalDebtBase) / 1e8 - +ethers.formatUnits(d.debt, d.token.decimals) * priceOf(d.token),
+            ),
+          });
+      }
+      // Without a loan it is a plain deposit. Earn lists it, unless Earn has no such market.
+      if (!owed.length && acct.totalDebtBase === 0n)
+        for (const c of locked)
+          if (!data.lend.some((l) => l.tx.pool && same(l.tx.pool, addr) && same(l.asset.address, c.token.address)))
+            found.push({ r: rowOf(c.token), debt: 0n, col: c.amount, receipt: c.receipt });
+    }),
+  );
+  // Compound: one loan per market, backed by everything supplied to it.
+  await Promise.all(
+    [...new Set(rows.filter((r) => r.tx.kind === 'compound').map((r) => r.tx.comet))].map(async (addr) => {
+      const comet = new ethers.Contract(addr, COMET, p),
+        pr = rows.filter((r) => r.tx.comet === addr);
+      const [debt, ...held] = await Promise.all([
+        comet.borrowBalanceOf(me),
+        ...pr.map((r) => comet.userCollateral(me, r.collateral.address)),
+      ]);
+      account(
+        pr.map((r, i) => ({ r, token: r.collateral, amount: held[i].balance })),
+        [{ token: pr[0].asset, debt }],
+        (main) => main.r,
+      );
+    }),
+  );
+  // Aave v4: one account per spoke, with numbered reserves.
+  await Promise.all(
+    [...new Set(rows.filter((r) => r.tx.kind === 'aave4').map((r) => r.tx.spoke))].map(async (addr) => {
+      const spoke = new ethers.Contract(addr, SPOKE, p),
+        pr = rows.filter((r) => r.tx.spoke === addr),
+        one = (key) => [...new Map(pr.map((r) => [r.tx[key], r])).values()];
+      const [cols, debts] = await Promise.all([
+        Promise.all(
+          one('back').map(async (r) => {
+            const amount = await spoke.getUserSuppliedAssets(r.tx.back, me);
+            const counts = amount > 0n && (await spoke.getUserReserveStatus(r.tx.back, me)).collateral;
+            return { r, token: r.collateral, amount: counts ? amount : 0n };
+          }),
+        ),
+        Promise.all(
+          one('reserve').map(async (r) => ({
+            reserve: r.tx.reserve,
+            token: r.asset,
+            debt: await spoke.getUserTotalDebt(r.tx.reserve, me),
+          })),
+        ),
+      ]);
+      account(cols, debts, (main, d) =>
+        pr.find((r) => r.tx.back === main.r.tx.back && r.tx.reserve === d.reserve),
+      );
     }),
   );
   // Morpho: one position per market
@@ -652,6 +850,83 @@ async function scanLoans(p, chainId, me) {
         found.push({ r, debt, col: pos.collateral, shares: pos.borrowShares });
       }),
   );
+  // Venus and Euler: each asset has its own contract. The collateral counts once it is switched on.
+  const byContract = (pr, key) => [...new Map(pr.map((r) => [r.tx[key].toLowerCase(), r])).values()];
+  const venus = rows.filter((r) => r.tx.kind === 'venus');
+  if (venus.length) {
+    const pool = new ethers.Contract(venus[0].tx.pool, VENUS, p);
+    const [cols, debts] = await Promise.all([
+      Promise.all(
+        byContract(venus, 'back').map(async (r) => {
+          const v = new ethers.Contract(r.tx.back, VTOKEN, p),
+            shares = await v.balanceOf(me);
+          if (!shares || !(await pool.checkMembership(me, r.tx.back)))
+            return { r, token: r.collateral, amount: 0n };
+          return {
+            r,
+            token: r.collateral,
+            shares,
+            amount: (shares * (await v.exchangeRateStored())) / 10n ** 18n,
+          };
+        }),
+      ),
+      Promise.all(
+        byContract(venus, 'vault').map(async (r) => ({
+          vault: r.tx.vault,
+          token: r.asset,
+          debt: await new ethers.Contract(r.tx.vault, VTOKEN, p).borrowBalanceStored(me),
+        })),
+      ),
+    ]);
+    const before = found.length;
+    account(cols, debts, (main, d) => venus.find((r) => r.tx.back === main.r.tx.back && r.tx.vault === d.vault));
+    const main = cols.filter((c) => c.shares);
+    for (const e of found.slice(before)) e.shares = main.find((c) => c.r.tx.back === e.r.tx.back)?.shares;
+  }
+  const euler = rows.filter((r) => r.tx.kind === 'euler');
+  if (euler.length) {
+    const evc = new ethers.Contract(EVC_AT[chainId], EVC, p),
+      [from] = await evc.getControllers(me);
+    // Without a lender switched on there is no loan, and a deposit belongs to Earn.
+    const pr = from ? euler.filter((r) => same(r.tx.vault, from)) : [];
+    if (pr.length) {
+      const cols = await Promise.all(
+        byContract(pr, 'back').map(async (r) => {
+          const v = new ethers.Contract(r.tx.back, EVAULT, p),
+            shares = (await evc.isCollateralEnabled(me, r.tx.back)) ? await v.balanceOf(me) : 0n;
+          return { r, token: r.collateral, amount: shares ? await v.convertToAssets(shares) : 0n };
+        }),
+      );
+      const debt = await new ethers.Contract(from, EVAULT, p).debtOf(me);
+      account(cols, [{ token: pr[0].asset, debt }], (main) => main.r);
+    }
+  }
+  // Curve: one loan per collateral. In a falling market part of it is crvUSD already.
+  await Promise.all(
+    rows
+      .filter((r) => r.tx.kind === 'curve')
+      .map(async (r) => {
+        const [col, swapped, debt] = await new ethers.Contract(r.tx.vault, CURVE, p).user_state(me);
+        if (debt > 0n) found.push({ r, debt, col, swapped });
+      }),
+  );
+  await Promise.all(
+    rows
+      .filter((r) => r.tx.kind === 'liquity')
+      .map(async (r) => {
+        const troves = new ethers.Contract(r.tx.manager, TROVES, p),
+          ids = trovesOf(me),
+          status = await Promise.all(ids.map((id) => troves.getTroveStatus(id)));
+        await Promise.all(
+          ids
+            .filter((_, i) => [1n, 4n].includes(status[i]))
+            .map(async (nft) => {
+              const t = await troves.getLatestTroveData(nft);
+              found.push({ r: { ...r, apy: Number(t.rate) / 1e18 }, debt: t.entireDebt, col: t.entireColl, nft });
+            }),
+        );
+      }),
+  );
   // Fluid: every position is an NFT
   if (rows.some((r) => r.tx.kind === 'fluid')) {
     const res = new ethers.Contract(fluidResolver(chainId), FLUID_RESOLVER, p);
@@ -668,6 +943,12 @@ async function scanLoans(p, chainId, me) {
   return found;
 }
 
+// The list can be a moment old. A plan that uses the exact amounts reads them again first.
+async function freshLoan(e, provider, me) {
+  const now = (await scanLoans(provider, e.r.chainId, me)).find((x) => mkey(x.r) === mkey(e.r) && x.nft === e.nft);
+  if (!now) throw Error('This loan has changed. Check it and try again.');
+  return now;
+}
 async function loadPositions() {
   const revision = terminalState.walletRevision,
     owner = terminalState.account;
@@ -676,12 +957,12 @@ async function loadPositions() {
     return renderPositions();
   }
   try {
-    const p = new ethers.BrowserProvider(walletProvider()),
+    const p = batched(new ethers.BrowserProvider(walletProvider())),
       chainId = ((n) => (n === FORK ? 1 : n))(Number((await p.getNetwork()).chainId));
     if (revision !== terminalState.walletRevision) return;
     terminalState.walletChainId = chainId;
     const chainName = chainLabel(chainId);
-    $('posChain').textContent = `on ${chainName}`;
+    loansStore.set({ ...loansStore.get(), network: chainName });
     $('walletChain').innerHTML = img(networkLogo(chainId), '', chainName) + esc(chainName);
     $('walletChain').hidden = false;
     const [loans] = await Promise.all([
@@ -691,6 +972,10 @@ async function loadPositions() {
     ]);
     if (revision !== terminalState.walletRevision) return;
     terminalState.positions = loans;
+    terminalState.readChainId = chainId;
+    noteRead(chainId, { loans, deposits: terminalState.deposits, pt: ptS.positions });
+    features.renderDeposits?.();
+    renderActive(document.body.dataset.view);
     if (document.body.dataset.view !== 'home') features.homeDirty?.();
   } catch (e) {
     log('Could not load positions: ' + userError(e), 'bad');
@@ -698,30 +983,16 @@ async function loadPositions() {
   renderPositions();
 }
 
+// The wallet's own network is read through the wallet. The Home scan covers every other one.
+const allLoans = () => [...terminalState.positions, ...elsewhere('loans')];
 function renderPositions() {
-  const fmt = (v, d, max) => (+ethers.formatUnits(v, d)).toLocaleString(undefined, { maximumFractionDigits: max });
-  $('positions').innerHTML = !terminalState.account
-    ? '<p class="empty">Connect your wallet to see the loans you opened and repay them. <button class="link" data-action="connect">Connect wallet</button></p>'
-    : !terminalState.positions.length
-      ? '<p class="empty">No open loans on this network. Opened one elsewhere? Switch network in your wallet.</p>'
-      : terminalState.positions
-          .map(
-            (e, i) => `<div class="loan">
-        <div><b>${esc(e.r.protocol)}</b><small>${esc(e.r.chain)} · ${esc(e.r.market)}${e.nft ? ' · #' + e.nft : ''}</small></div>
-        <div><small>You owe</small><b class="num">${fmt(e.debt, e.r.asset.decimals, 4)} ${esc(e.r.asset.symbol)}</b></div>
-        <div><small>Collateral</small><b class="num">${fmt(e.col, e.r.collateral.decimals, 5)} ${esc(e.r.collateral.symbol)}</b></div>
-        <button class="btn btn-sm" data-p="${i}" ${terminalState.busy ? 'disabled' : ''}>${e.debt > 0n ? 'Repay & get ETH back' : 'Withdraw ETH'}</button></div>`,
-          )
-          .join('');
-  document
-    .querySelectorAll('button[data-p]')
-    .forEach((b) => (b.onclick = () => closePosition(terminalState.positions[+b.dataset.p])));
+  loansStore.set({ ...loansStore.get(), list: allLoans(), busy: terminalState.busy, scanning: scanning() });
   renderLev();
 }
 
 // Undo a borrow: repay the full debt (incl. interest), withdraw all collateral, unwrap WETH back to ETH.
-async function closePosition(e) {
-  const { r } = e;
+async function closePosition(shown) {
+  const { r } = shown;
   terminalState.busy = true;
   render();
   renderPositions();
@@ -729,10 +1000,13 @@ async function closePosition(e) {
     await switchChain(r.chainId);
     const s = await signer(),
       me = await s.getAddress(),
-      debtTok = new ethers.Contract(r.asset.address, ERC20, s);
+      e = await freshLoan(shown, s.provider, me),
+      debtTok = new ethers.Contract(r.asset.address, ERC20, s),
+      native = isNativeAsset(r.asset);
     if (e.debt > 0n) {
-      const have = await debtTok.balanceOf(me);
+      const have = await payable(s.provider, r.chainId, r.asset, me);
       if (
+        !native &&
         have === e.debt &&
         !(await reviewAction(
           'Check repayment balance',
@@ -754,44 +1028,42 @@ async function closePosition(e) {
     log(`Closing ${r.protocol} position on ${r.chain}`);
     validateMarket(r);
     await openBatch(r.chainId, s);
-
-    if (r.tx.kind === 'aave') {
-      const pool = new ethers.Contract(r.tx.pool, POOL, s);
-      // Other debt in this pool (base = USD, 8 decimals; ours are $1 stables) means withdrawing would fail, so only repay.
-      const thisDebt = (e.debt * 10n ** 8n) / 10n ** BigInt(r.asset.decimals),
-        totalDebt = (await pool.getUserAccountData(me)).totalDebtBase;
-      const otherDebt = totalDebt > thisDebt + thisDebt / 50n + 10n ** 6n;
-      if (e.debt > 0n) {
-        await approve(debtTok, r.tx.pool, allow, r.asset.symbol);
-        await send(`Repay ${r.asset.symbol}`, pool, 'repay', [r.asset.address, MAX, 2, me]);
+    const to = lender(r, s, me, e);
+    if (e.debt > 0n && !native && to.owe !== null) {
+      if (wrapsEth(r.chainId, r.asset)) await ensureCollateral(s, asLoan(r), allow, to.owe ?? to.to);
+      else await approve(debtTok, to.owe ?? to.to, allow, r.asset.symbol);
+    }
+    let kept = false;
+    if (to.close) await to.close(e.col > 0n, e.debt > 0n, allow);
+    else {
+      // Another loan in the same account needs the collateral, so then this one is only paid back.
+      let otherDebt = pooled(r.tx) && e.otherDebt > 0.01;
+      if (r.tx.kind === 'aave') {
+        const pool = new ethers.Contract(r.tx.pool, POOL, s);
+        const thisDebt = BigInt(
+            Math.round(+ethers.formatUnits(e.debt, r.asset.decimals) * (priceOf(r.asset) || 1) * 1e8),
+          ),
+          totalDebt = (await pool.getUserAccountData(me)).totalDebtBase;
+        otherDebt = totalDebt > thisDebt + thisDebt / 50n + 10n ** 6n;
       }
+      if (e.debt > 0n) await to.repayAll(allow);
+      kept = otherDebt;
       if (otherDebt)
         log('Collateral left in place: you still owe other assets in this pool. Close those first.', 'warn');
-      else if (e.col > 0n) {
-        await send(`Withdraw ${r.collateral.symbol}`, pool, 'withdraw', [r.collateral.address, MAX, me]);
-        await unwrap(s, r, e.col);
-      }
-    } else if (r.tx.kind === 'morpho') {
-      const m = new ethers.Contract(r.tx.morpho, MORPHO, s);
-      if (e.shares > 0n) {
-        await approve(debtTok, r.tx.morpho, allow, r.asset.symbol);
-        await send(`Repay ${r.asset.symbol}`, m, 'repay', [r.tx.marketParams, 0n, e.shares, me, '0x']);
-      }
-      if (e.col > 0n) {
-        await send(`Withdraw ${r.collateral.symbol}`, m, 'withdrawCollateral', [r.tx.marketParams, e.col, me, me]);
-        await unwrap(s, r, e.col);
-      }
-    } else if (r.tx.kind === 'fluid') {
-      if (e.debt > 0n) await approve(debtTok, r.tx.vault, allow, r.asset.symbol);
-      await send('Repay + withdraw', new ethers.Contract(r.tx.vault, FLUID_VAULT, s), 'operate', [
-        e.nft,
-        e.col > 0n ? INT_MIN : 0n,
-        e.debt > 0n ? INT_MIN : 0n,
-        me,
-      ]);
-      await unwrap(s, r, e.col);
+      else if (e.col > 0n)
+        for (const o of [{ r, token: r.collateral, amount: e.col }, ...(e.others || [])])
+          await lender(
+            { ...r, collateral: o.token, tx: o.r?.tx ?? r.tx },
+            s,
+            me,
+            o.shares ? { ...e, shares: o.shares } : e,
+          ).withdrawAll(o.amount);
     }
+    if (e.col > 0n && !kept) await unwrap(s, r, e.col);
     await flushBatch('Close');
+    // Gone right away. The next read confirms it.
+    terminalState.positions = terminalState.positions.filter((x) => x !== shown);
+    dropFound('loans', shown);
     terminalState.busy = false;
     log('Position closed. Collateral is back in your wallet.', 'ok');
   } catch (err) {
@@ -804,465 +1076,114 @@ async function closePosition(e) {
   await loadPositions();
 }
 
-// ---------- leverage: lev.js plans the loops, KyberSwap's keyless API prices each swap ----------
-// A fork freezes pool state while prop-AMMs reprice every block from off-chain feeds, so they revert there; fork mode sticks to classic AMMs.
-const FORK_SOURCES = '&includedSources=uniswapv3,uniswap,uniswap-v4,curve';
-const KYBER = {
-  1: 'ethereum',
-  10: 'optimism',
-  56: 'bsc',
-  137: 'polygon',
-  143: 'monad',
-  8453: 'base',
-  9745: 'plasma',
-  42161: 'arbitrum',
-  59144: 'linea',
-};
-// Kyber allows 20 requests / 10 s per IP and a big plan needs 2 per swap. Over-limit replies carry no CORS headers,
-// so the browser only sees "Failed to fetch": back off and retry, waiting out the 10 s window if needed.
-async function kyberFetch(url, opts) {
-  for (let i = 0; ; i++) {
-    try {
-      const r = await venueFetch(url, opts);
-      if (r.status !== 429) return r.json();
-    } catch {}
-    if (i === 4) throw new Error('The swap service (KyberSwap) is busy. Wait ten seconds and try again.');
-    if (i === 1) log('Swap service is rate-limiting, waiting a few seconds…');
-    await new Promise((r) => setTimeout(r, [1000, 3000, 6000, 10000][i]));
+// One change to an open loan: add collateral, borrow more, repay a part, or take some collateral back.
+async function manageLoan(e, action, text) {
+  const { r } = e;
+  if (terminalState.busy || terminalState.batch) return;
+  const debtToken = action === 'repay' || action === 'borrow',
+    token = debtToken ? r.asset : r.collateral;
+  terminalState.busy = true;
+  renderPositions();
+  let done = false;
+  try {
+    let amt = ethers.parseUnits(String(text), token.decimals);
+    if (action === 'withdraw' && amt > e.col && amt <= e.col + e.col / 1000000n) amt = e.col;
+    if (amt <= 0n) throw Error('Enter an amount.');
+    // Interest keeps running, so the last bit can only be cleared by paying back everything.
+    if (action === 'repay' && amt > (e.debt * 999n) / 1000n) throw Error('Use Pay back all to clear this loan.');
+    if (action === 'withdraw' && amt > e.col) throw Error('That is more than you locked.');
+    validateMarket(r);
+    const next = loanAfter(e, action, +text);
+    if ((action === 'borrow' || action === 'withdraw') && next.ltv > r.ltv)
+      throw Error(`${r.protocol} allows a loan of up to ${pct(r.ltv)} of the collateral here.`);
+    await switchChain(r.chainId);
+    const s = await signer(),
+      me = await s.getAddress();
+    if (action === 'repay' && (await payable(s.provider, r.chainId, token, me)) < amt)
+      throw Error(`You do not have ${text} ${assetOf(token.symbol)} on ${r.chain}.`);
+    if (action === 'add') {
+      const missing = await collateralShortfall(r, amt, me);
+      if (missing > 0n)
+        throw Error(`You need ${ethers.formatUnits(missing, token.decimals)} more ${token.symbol} on ${r.chain}.`);
+    }
+    await openBatch(r.chainId, s);
+    const label =
+      { add: 'Add', borrow: 'Borrow', repay: 'Repay', withdraw: 'Withdraw' }[action] + ' ' + token.symbol;
+    const to = lender(r, s, me, e);
+    if ((action === 'repay' || action === 'add') && !isNativeAsset(token) && !(debtToken && to.owe === null))
+      await ensureCollateral(s, debtToken ? asLoan(r) : r, amt, (debtToken && to.owe) || to.to);
+    if (action === 'add') {
+      await to.supply(amt);
+      await to.enable();
+    }
+    if (action === 'borrow') await to.borrow(amt);
+    if (action === 'repay') await to.repay(amt, true);
+    if (action === 'withdraw') await to.withdraw(amt);
+    // What comes out as WETH arrives as ETH.
+    if (action === 'withdraw') await unwrap(s, r, amt);
+    if (action === 'borrow') await unwrap(s, asLoan(r), amt);
+    await flushBatch(label);
+    terminalState.busy = false;
+    log('Done. Your loan is updated.', 'ok');
+    done = true;
+  } catch (err) {
+    terminalState.batch = null;
+    terminalState.busy = false;
+    log(userError(err), 'bad');
   }
+  renderPositions();
+  await loadPositions();
+  return done;
 }
-async function kyberQuote(chainId, tokenIn, tokenOut, amountIn, me) {
-  const started = performance.now();
-  const base = `https://aggregator-api.kyberswap.com/${KYBER[chainId]}/api/v1`,
-    h = { 'x-client-id': 'vess' };
-  // no RFQ sources: market-maker quotes expire in seconds, and a user may take longer than that to confirm
-  const q = await kyberFetch(
-    `${base}/routes?tokenIn=${tokenIn}&tokenOut=${tokenOut}&amountIn=${amountIn}&excludeRFQSources=true${FORK ? FORK_SOURCES : ''}`,
-    { headers: h },
-  );
-  if (!q.data?.routeSummary) throw new Error(`No swap route: ${q.message || 'unknown error'}`);
-  const b = await kyberFetch(`${base}/route/build`, {
-    method: 'POST',
-    headers: { ...h, 'content-type': 'application/json' },
-    body: JSON.stringify({
-      routeSummary: q.data.routeSummary,
-      sender: me,
-      recipient: me,
-      slippageTolerance: LEV.SLIP_BPS,
-    }),
-  });
-  if (!b.data?.data) throw new Error(`Swap couldn't be built: ${b.message || 'unknown error'}`);
-  validateKyber(q.data.routeSummary, b.data, tokenIn, tokenOut, amountIn, me);
-  measure('vess.leverage-quote', started);
-  // 1 bp under Kyber's own floor, so what we supply/repay is always covered by what the swap guarantees
+const dollarRisk = (r) => kindOf(r.asset.symbol) === 'USD' && kindOf(r.collateral.symbol) !== 'USD';
+const LOAN_CHANGE = { add: [1, 0], withdraw: [-1, 0], borrow: [0, 1], repay: [0, -1] };
+// Where a loan stands in dollars, before or after one of the changes above.
+export function loanAfter(e, action, amount = 0) {
+  const { r } = e,
+    [dc, dd] = LOAN_CHANGE[action] || [0, 0],
+    price = priceOf(r.collateral);
+  const col = +ethers.formatUnits(e.col, r.collateral.decimals) + dc * amount,
+    debt = +ethers.formatUnits(e.debt, r.asset.decimals) + dd * amount,
+    // A few cents either way is rounding between price feeds, not another position.
+    others = e.otherCol > 1 ? e.otherCol : 0;
+  const colUsd = col * price,
+    debtUsd = debt * priceOf(r.asset) + (e.otherDebt > 1 ? e.otherDebt : 0),
+    lt = r.lt || r.ltv,
+    room = (colUsd + others) * r.ltv - debtUsd;
+  const at = debtUsd > 0 && col > 0 ? (debtUsd - others * lt) / (col * lt) : 0;
   return {
-    router: b.data.routerAddress,
-    data: b.data.data,
-    amountIn: BigInt(amountIn),
-    min: (BigInt(b.data.amountOut) * BigInt(1e4 - LEV.SLIP_BPS - 1)) / 10000n,
+    col,
+    debt,
+    colUsd,
+    debtUsd,
+    price,
+    ltv: colUsd + others > 0 ? debtUsd / (colUsd + others) : debtUsd > 0 ? Infinity : 0,
+    health: debtUsd > 0 ? ((colUsd + others) * lt) / debtUsd : Infinity,
+    liquidation: at > 0 ? at : null,
+    // Against a loan that is not in dollars, or one that follows the same price, only the distance means something.
+    drop: at > 0 && !dollarRisk(r) ? Math.max(0, 1 - at / price) : null,
+    canBorrow: Math.max(0, room / (priceOf(r.asset) || 1)),
+    canWithdraw: Math.max(0, Math.min(col, debtUsd > 0 ? room / r.ltv / price : col)),
   };
 }
 
-// Fluid is left out: its positions are NFTs whose id isn't known before the batch runs.
-const levOk = (r) =>
-  (r.tx.kind === 'aave' || r.tx.kind === 'morpho') &&
-  KYBER[r.chainId] &&
-  (r.liquidityUsd == null || r.liquidityUsd >= 1000);
-const mkey = (r) =>
-  [r.chainId, r.tx.kind === 'morpho' ? morphoId(r.tx.marketParams) : (r.tx.pool ?? r.tx.vault), r.asset.address]
+// A market's own name: network, lender, and the pair inside it. ETH was Aave's only collateral for a long time and saved
+// keys leave it out.
+const mkey = ({ chainId, tx, asset, collateral }) =>
+  [
+    chainId,
+    tx.kind === 'morpho' ? morphoId(tx.marketParams) : targetOf(tx),
+    ...(tx.kind === 'aave4' ? ['r' + tx.reserve, ...(tx.back == null ? [] : ['c' + tx.back])] : [asset.address]),
+    ...(typeof tx.back === 'string' ? [tx.back] : []),
+    ...(collateral && (tx.kind === 'compound' || (tx.kind === 'aave' && assetOf(collateral.symbol) !== 'ETH'))
+      ? [collateral.address]
+      : []),
+  ]
     .join(':')
     .toLowerCase();
-const netAt = (r, L) => (r.colApy || 0) * L - r.apy * (L - 1);
 const lx = (L) => (isFinite(L) ? L.toFixed(2) + '×' : '—');
 const eth = (x) => (+x).toLocaleString(undefined, { maximumFractionDigits: x < 10 ? 4 : 2 });
-let lev = { key: null, L: 2, tab: 'adjust', seq: 0 };
-
-const levMarkets = () => data.rates.filter(levOk).sort((a, b) => netAt(b, lev.L) - netAt(a, lev.L));
-const levMarket = () => {
-  const ms = levMarkets();
-  return (
-    ms.find((r) => mkey(r) === lev.key) || ms.find((r) => r.liquidityUsd == null || r.liquidityUsd > 1e5) || ms[0]
-  );
-};
-const levPos = (r) =>
-  r && terminalState.positions.find((e) => mkey(e.r) === mkey(r) && (e.col > 0n || e.debt > 0n));
-const posState = (r, e) => ({
-  col: e ? +ethers.formatUnits(e.col, r.collateral.decimals) : 0,
-  debt: e ? +ethers.formatUnits(e.debt, r.asset.decimals) : 0,
-});
-const statsOf = (r, s) => levStats({ ...s, P: data.ethUsd, lt: r.lt || r.ltv, colApy: r.colApy || 0, apy: r.apy });
-const estSwap = (d, x) =>
-  d === 'buy' ? (x / data.ethUsd) * (1 - LEV.SLIP_BPS / 1e4) : x * data.ethUsd * (1 - LEV.SLIP_BPS / 1e4);
 const levelOf = (used) => (used > 1 ? 'over' : used > SAFE ? 'risky' : used > 0.6 ? 'ok' : 'safe');
-
-async function renderLev() {
-  if (document.body.dataset.view !== 'lev' || !data.ethUsd) return;
-  const seq = ++lev.seq,
-    r = levMarket(),
-    ms = levMarkets();
-  $('levStatMkts').textContent = ms.length || '—';
-  $('levStatNet').textContent = ms.length ? pct(Math.max(...ms.map((m) => netAt(m, 2)))) : '—';
-  $('levStatMax').textContent = ms.length ? lx(Math.max(...ms.map((m) => maxLeverage(m.ltv)))) : '—';
-  if (!r) {
-    $('levOv').innerHTML = '<p class="ov-empty empty" style="padding:24px">No leverage markets right now.</p>';
-    return;
-  }
-  lev.key = mkey(r);
-  const e = levPos(r),
-    has = !!e,
-    cur = posState(r, e),
-    cs = statsOf(r, cur),
-    maxL = maxLeverage(r.ltv);
-  const mode = !has ? 'open' : lev.tab;
-
-  // slider: open starts at 1.1×, adjust can go down to 1× (repays all debt, keeps the ETH)
-  const sl = $('levL');
-  sl.min = has ? 1 : 1.1;
-  sl.max = Math.floor(maxL * 20) / 20;
-  lev.L = Math.min(Math.max(lev.L, +sl.min), +sl.max);
-  sl.value = lev.L;
-  sl.style.setProperty('--p', ((lev.L - sl.min) / (sl.max - sl.min)) * 100 + '%');
-  $('levLx').textContent = lx(lev.L);
-  $('levChips').innerHTML = [...new Set([has ? 1 : 1.5, 2, 2.5, 3].filter((x) => x <= +sl.max).concat(+sl.max))]
-    .map(
-      (x) =>
-        `<button type="button" data-l="${x}" class="${Math.abs(x - lev.L) < 1e-9 ? 'on' : ''}">${x === +sl.max ? 'Max' : x === 1 ? 'No debt' : x + '×'}</button>`,
-    )
-    .join('');
-
-  // Estimate one collateral swap with an Aave adapter or use the loop planner.
-  const dep = mode === 'open' ? +$('levDep').value || 0 : 0,
-    s0 = { col: cur.col + dep, debt: cur.debt },
-    target = mode === 'close' ? 0 : targetDebt(s0.col, s0.debt, data.ethUsd, lev.L),
-    reducing = target < cur.debt,
-    direct = reducing && repayAdapter(r),
-    payout = reducing ? esc(r.collateral.symbol) : 'ETH';
-  let plan = null,
-    err = '';
-  try {
-    if (direct) {
-      const withdraw = (cur.debt - target) / estSwap('sell', 1);
-      plan = { col: cur.col - withdraw, debt: target, legs: [{ withdraw }] };
-    } else if (mode === 'close')
-      plan = has ? await planLegs({ ...s0, P: data.ethUsd, ltv: r.ltv, target: 0, close: true }, estSwap) : null;
-    else if (s0.col > 0) plan = await planLegs({ ...s0, P: data.ethUsd, ltv: r.ltv, target }, estSwap);
-  } catch (x) {
-    err = x.message;
-  }
-  if (seq !== lev.seq) return; // a newer render started while this one awaited
-  const nx = plan ? { col: mode === 'close' ? 0 : plan.col, debt: plan.debt } : s0,
-    ns = statsOf(r, nx),
-    changed = plan && plan.legs.length;
-  const arrow = (a, b, f) =>
-    !changed || !has || f(a) === f(b) ? f(b) : `${f(a)} <span class="to">→ ${f(b)}</span>`;
-
-  // overview (DeFi Saver-style: limit gauge, supplied/borrowed bars, facts)
-  const show = has || changed ? ns : cs,
-    scale = Math.max(cs.value, ns.value) || 1,
-    lv = levelOf(show.used);
-  $('levOv').innerHTML = `
-    <div class="panel-h"><h2>${has ? 'Your position' : 'Position preview'} <span class="muted">· ${esc(r.protocol)} · ${esc(r.chain)} · ${esc(r.asset.symbol)}</span></h2>${has ? `<span class="lev-badge">${lx(cs.lev)}</span>` : ''}</div>
-    <div class="ov"><div class="ov-l">
-      <div class="ov-ratio"><span>Liquidation limit used</span><b class="num lv-${lv}">${Math.round(show.used * 100)}%</b>${changed && has ? `<span class="to">was ${Math.round(cs.used * 100)}%</span>` : ''}</div>
-      <div class="gauge" aria-hidden="true">${gauge(show.used, 28, true)}</div>
-      <div class="gauge-scale" aria-hidden="true"><span>Safe</span><span>80%</span><span>Limit</span></div>
-      <div class="ov-bar"><div class="hd"><span>Supplying</span><b class="num">${arrow(cs.value, ns.value, money)}</b></div>
-        <div class="bar"><i style="width:${(ns.value / scale) * 100}%"></i>${has && changed ? `<u style="left:${(cs.value / scale) * 100}%"></u>` : ''}</div>
-        <small>${eth(nx.col)} ${esc(r.collateral.symbol)} · earns ${pct(r.colApy || 0)}</small></div>
-      <div class="ov-bar"><div class="hd"><span>Borrowing</span><b class="num">${arrow(cur.debt, nx.debt, money)}</b></div>
-        <div class="bar debt"><i style="width:${(nx.debt / scale) * 100}%"></i>${has && changed ? `<u style="left:${(cur.debt / scale) * 100}%"></u>` : ''}</div>
-        <small>${Math.round(nx.debt).toLocaleString()} ${esc(r.asset.symbol)} · costs ${pct(r.apy)}</small></div>
-    </div>
-    <dl class="ov-facts">
-      <div><dt>Leverage</dt><dd>${arrow(cs.lev, ns.lev, (x) => (x === Infinity || (!nx.col && !cur.col) ? '—' : lx(x)))}</dd></div>
-      <div><dt>Liquidated if ETH hits</dt><dd class="lv-${lv}">${arrow(cs.liqPrice, ns.liqPrice, (x) => (x ? money(x) : '—'))}</dd></div>
-      <div><dt>ETH can fall</dt><dd>${arrow(cs.liqPrice, ns.liqPrice, (x) => (x ? Math.max(0, Math.round((1 - x / data.ethUsd) * 100)) + '%' : '—'))}</dd></div>
-      <div><dt>ETH exposure</dt><dd>${arrow(cur.col, nx.col, (x) => eth(x) + ' ETH')}</dd></div>
-      <div><dt>Your equity</dt><dd>${arrow(cs.equity, ns.equity, (x) => money(Math.max(0, x)))}</dd></div>
-      <div><dt>Net APY</dt><dd class="${show.netApy >= 0 ? 'pos' : 'neg'}">${arrow(cs.netApy, ns.netApy, (x) => (x >= 0 ? '+' : '') + pct(x))}</dd></div>
-      <div><dt>Left to borrow</dt><dd>${arrow(cs.value * r.ltv - cur.debt, ns.value * r.ltv - nx.debt, (x) => money(Math.max(0, x)))}</dd></div>
-    </dl></div>
-    ${
-      terminalState.account && terminalState.walletChainId && terminalState.walletChainId !== r.chainId
-        ? `<p class="ov-note">Your wallet is on another network, so a position on ${esc(r.chain)} wouldn't show here yet. <button class="link" data-action="switch" data-chain="${r.chainId}">Switch to ${esc(r.chain)}</button></p>`
-        : !terminalState.account
-          ? `<p class="ov-note">Connect your wallet to see and manage your position. <button class="link" data-action="connect">Connect wallet</button></p>`
-          : ''
-    }`;
-
-  // ticket
-  $('levTabs').hidden = !has;
-  document.querySelectorAll('#levTabs button').forEach((b) => b.classList.toggle('on', b.dataset.t === lev.tab));
-  $('levTitle').textContent = has ? 'Manage' : 'Open position';
-  $('levMkt').innerHTML =
-    `<span><b>${esc(r.protocol)} · ${esc(r.chain)}</b><small>${esc(r.market)} · ETH → ${esc(r.asset.symbol)}</small></span><span class="num">borrow ${pct(r.apy)}<br>ETH earns ${pct(r.colApy || 0)}</span>`;
-  $('levFund').hidden = mode !== 'open';
-  $('levDepF').hidden = mode !== 'open';
-  $('levLF').hidden = mode === 'close';
-  $('levDepHint').textContent = dep
-    ? `≈ ${money(dep * data.ethUsd)} at ${money(data.ethUsd)} per ETH`
-    : 'How much ETH to put in.';
-  const n = plan?.legs.length || 0,
-    up = plan?.legs[0]?.borrow != null;
-  $('levRoute').innerHTML = direct
-    ? `<b>Swap ${payout}</b><i>→</i><b>Repay ${esc(r.asset.symbol)}</b>`
-    : !n
-      ? ''
-      : up
-        ? `<b>Borrow ${esc(r.asset.symbol)}</b><i>→</i><b>Swap</b><i>→</i><b>Supply ETH</b><span class="x">×${n}</span>`
-        : `<b>Withdraw ETH</b><i>→</i><b>Swap</b><i>→</i><b>Repay ${esc(r.asset.symbol)}</b><span class="x">×${n}</span>`;
-  const moved = plan ? Math.abs(nx.debt - cur.debt) : 0,
-    ethMoved = plan ? plan.legs.reduce((a, l) => a + (l.supply || l.withdraw || 0), 0) : 0;
-  $('levSum').innerHTML =
-    mode === 'close'
-      ? `
-      <div><dt>Repay</dt><dd class="num">${money(cur.debt)}</dd></div><div><dt>Sell for it</dt><dd class="num">≈ ${eth(ethMoved)} ETH</dd></div>
-      <div><dt>${payout} back to you</dt><dd class="num">≈ ${eth(plan ? plan.col : 0)}</dd></div><div><dt>Swaps</dt><dd class="num">${n}</dd></div>`
-      : `<div><dt>${up || mode === 'open' ? 'You borrow' : 'You repay'}</dt><dd class="num">${money(moved)}</dd></div>
-       <div><dt>${up || mode === 'open' ? 'ETH bought' : 'ETH sold'}</dt><dd class="num">${eth(ethMoved)}</dd></div>
-       <div><dt>Liquidated if ETH hits</dt><dd class="num lv-${levelOf(ns.used)}">${ns.liqPrice ? money(ns.liqPrice) : '—'}</dd></div>
-       <div><dt>Net APY</dt><dd class="num ${ns.netApy >= 0 ? 'pos' : 'neg'}">${(ns.netApy >= 0 ? '+' : '') + pct(ns.netApy)}</dd></div>`;
-  const go = $('levGo'),
-    noop = mode !== 'close' && !n && !(mode === 'open' && dep > 0);
-  go.className = 'cta' + (levelOf(ns.used) === 'risky' && mode !== 'close' ? ' warn' : '');
-  go.disabled = terminalState.busy || !!err || noop || (mode === 'open' && !(dep > 0));
-  go.textContent = terminalState.busy
-    ? 'Waiting for your wallet…'
-    : err
-      ? err
-      : mode === 'close'
-        ? `Close and get ≈ ${eth(plan?.col || 0)} ${reducing ? r.collateral.symbol : 'ETH'} back`
-        : mode === 'open'
-          ? dep > 0
-            ? `Open ${lx(lev.L)} long on ${r.protocol}`
-            : 'Enter how much ETH to deposit'
-          : noop
-            ? 'Move the slider to change leverage'
-            : lev.L > cs.lev
-              ? `Boost to ${lx(lev.L)}`
-              : lev.L <= 1
-                ? 'Repay all debt'
-                : `Reduce to ${lx(lev.L)}`;
-  $('levFine').textContent = reducing
-    ? `${direct ? 'Aave uses one swap when a direct quote is available. ' : ''}Up to 3 transactions. Without a direct route or wallet batching, you’ll review a one-use contract and its permissions before signing.`
-    : `${n ? n + ' swap' + (n > 1 ? 's' : '') + ' via KyberSwap, max 0.5% slippage each. ' : ''}Wallets with batching can confirm once. Others confirm each step.`;
-
-  // markets table
-  $('levCount').textContent = ms.length ? `· ${ms.length}` : '';
-  $('levNetTh').textContent = `Net APY at ${lx(lev.L)}`;
-  $('levDropTh').textContent = `ETH can fall at ${lx(lev.L)}`;
-  $('levRows').innerHTML = ms
-    .map((m, i) => {
-      const L = Math.min(lev.L, maxLeverage(m.ltv)),
-        net = netAt(m, L),
-        drop = 1 - (L - 1) / L / (m.lt || m.ltv);
-      return `<tr class="${mkey(m) === lev.key ? 'sel' : ''}">
-      <td class="proto"><b>${esc(m.protocol)}</b><span><span class="show-sm">${esc(m.chain)} · </span><span class="hide-sm">${esc(m.market)} · </span>${esc(m.asset.symbol)}</span></td>
-      <td class="hide-sm">${esc(m.chain)}</td><td class="r num hide-sm hide-md">${pct(m.colApy || 0)}</td><td class="r num">${pct(m.apy)}${merklRate(m)}</td>
-      <td class="r num hide-sm hide-md">${lx(maxLeverage(m.ltv))}</td><td class="r num ${net >= 0 ? 'pos' : 'neg'}"><b>${(net >= 0 ? '+' : '') + pct(net)}</b></td>
-      <td class="r num hide-sm hide-md">${Math.round(drop * 100)}%</td>
-      <td class="r"><button class="btn btn-sm" data-m="${i}">${mkey(m) === lev.key ? 'Selected' : 'Select'}</button></td></tr>`;
-    })
-    .join('');
-  document.querySelectorAll('button[data-m]').forEach(
-    (b) =>
-      (b.onclick = () => {
-        lev.key = mkey(ms[+b.dataset.m]);
-        lev.tab = 'adjust';
-        renderLev();
-        $('levGrid').scrollIntoView({ behavior: 'smooth' });
-      }),
-  );
-  document.querySelectorAll('#levChips button').forEach(
-    (b) =>
-      (b.onclick = () => {
-        lev.L = +b.dataset.l;
-        renderLev();
-      }),
-  );
-}
-$('levL').oninput = (e) => {
-  lev.L = +e.target.value;
-  renderLev();
-};
-$('levDep').oninput = () => renderLev();
-$('levChange').onclick = $('levMkt').onclick = () => $('levMarketsP').scrollIntoView({ behavior: 'smooth' });
-document.querySelectorAll('#levTabs button').forEach(
-  (b) =>
-    (b.onclick = () => {
-      lev.tab = b.dataset.t;
-      renderLev();
-    }),
-);
-$('levGo').onclick = () => {
-  const r = levMarket();
-  if (r) runLev(r, levPos(r) ? lev.tab : 'open');
-};
-
-// mode: 'open' (deposit + lever up) | 'adjust' (to lev.L, either way) | 'close' (withdraw remaining collateral)
-async function runLev(r, mode) {
-  if (!terminalState.account) return connect();
-  const e = levPos(r),
-    L = lev.L,
-    P = data.ethUsd;
-  terminalState.busy = true;
-  render();
-  renderPositions();
-  try {
-    if (!e && mode !== 'open') throw new Error(`No ${r.protocol} position on ${r.chain} to change.`);
-    await switchChain(r.chainId);
-    const s = await signer(),
-      me = await s.getAddress(),
-      cd = r.collateral.decimals,
-      dd = r.asset.decimals;
-    const units = (x, d) => ethers.parseUnits(x.toFixed(d), d);
-    if (
-      r.tx.kind === 'aave' &&
-      terminalState.positions.filter((p) => p.r.tx.pool === r.tx.pool && p.debt > 0n && mkey(p.r) !== mkey(r))
-        .length
-    )
-      throw new Error(
-        `You also owe another asset in this ${r.protocol} market. Repay it in My loans first; leverage maths assumes one debt.`,
-      );
-    const dep = mode === 'open' ? ethers.parseUnits($('levDep').value || '0', cd) : 0n,
-      cur = posState(r, e);
-    const s0 = { col: cur.col + +ethers.formatUnits(dep, cd), debt: cur.debt };
-    const target = mode === 'close' ? 0 : targetDebt(s0.col, s0.debt, P, L);
-    const reducing = target < cur.debt;
-    let helper;
-    if (reducing) {
-      validateMarket(r);
-      await openBatch(r.chainId, s);
-      if (repayAdapter(r) && (await repayAave(r, s, me, units(target, dd), mode === 'close'))) {
-        terminalState.busy = false;
-        log(mode === 'close' ? 'Debt repaid and collateral withdrawn.' : 'Repayment confirmed.', 'ok');
-        return;
-      }
-      if (!terminalState.batch.atomic) helper = await prepareRepayment(r, s, me, target === 0, mode === 'close');
-    }
-    log(`Pricing swaps for ${r.protocol} on ${r.chain}…`);
-    const quotes = [];
-    const swap = async (dir, x) => {
-      log('Pricing leverage swap ' + (quotes.length + 1) + '…');
-      const buy = dir === 'buy',
-        q = await kyberQuote(
-          r.chainId,
-          buy ? r.asset.address : r.collateral.address,
-          buy ? r.collateral.address : r.asset.address,
-          units(x, buy ? dd : cd),
-          helper?.address || me,
-        );
-      quotes.push(q);
-      return +ethers.formatUnits(q.min, buy ? cd : dd);
-    };
-    const plan = await planLegs(
-      {
-        ...s0,
-        P,
-        ltv: r.ltv,
-        target,
-        close: mode === 'close',
-      },
-      swap,
-    );
-    const router = quotes[0]?.router;
-    if (quotes.some((q) => !same(q.router, router)))
-      throw new Error('Swap router changed between quotes. Try again.');
-    if (helper) {
-      await runRepayment(r, s, e, helper, quotes, mode === 'close');
-      terminalState.busy = false;
-      log('Repayment confirmed.', 'ok');
-      return;
-    }
-    const pool = r.tx.kind === 'aave' ? new ethers.Contract(r.tx.pool, POOL, s) : null,
-      m = pool ? null : new ethers.Contract(r.tx.morpho, MORPHO, s),
-      mp = r.tx.marketParams;
-    const spender = pool ? r.tx.pool : r.tx.morpho,
-      sum = (f) => quotes.reduce((a, q) => a + f(q), 0n),
-      up = plan.legs[0]?.borrow != null;
-    const supply = (amt, label) =>
-      pool
-        ? send(label, pool, 'supply', [r.collateral.address, amt, me, 0])
-        : send(label, m, 'supplyCollateral', [mp, amt, me, '0x']);
-    const swapTx = (q, label) => sendTx(label, s, { to: q.router, data: q.data, value: 0n });
-    const what = mode === 'open' ? `Open ${lx(L)}` : mode === 'close' ? 'Close' : `Leverage to ${lx(L)}`;
-    log(`${what}: ${plan.legs.length} swap${plan.legs.length === 1 ? '' : 's'} priced.`);
-
-    validateMarket(r);
-    if (!reducing) await openBatch(r.chainId, s);
-    if (dep > 0n || up) await ensureCollateral(s, r, dep, spender, dep + (up ? sum((q) => q.min) : 0n));
-    if (dep > 0n) await supply(dep, `Supply ${ethers.formatUnits(dep, cd)} ETH`);
-    if (up) {
-      await approve(
-        new ethers.Contract(r.asset.address, ERC20, s),
-        router,
-        sum((q) => q.amountIn),
-        r.asset.symbol,
-      );
-      for (const q of quotes) {
-        await (pool
-          ? send(`Borrow ${r.asset.symbol}`, pool, 'borrow', [r.asset.address, q.amountIn, 2, 0, me])
-          : send(`Borrow ${r.asset.symbol}`, m, 'borrow', [mp, q.amountIn, 0, me, me]));
-        await swapTx(q, `Swap ${r.asset.symbol} → ETH`);
-        await supply(q.min, 'Supply ETH');
-      }
-    } else if (plan.legs.length) {
-      await approve(
-        new ethers.Contract(r.collateral.address, ERC20, s),
-        router,
-        sum((q) => q.amountIn),
-        r.collateral.symbol,
-      );
-      await approve(
-        new ethers.Contract(r.asset.address, ERC20, s),
-        spender,
-        sum((q) => q.min),
-        r.asset.symbol,
-      );
-      // Morpho repays by shares so the last leg can repay exactly what's left (asset repays would leave it unknown).
-      // Shares for a partial repay use 99.9% of the swap's floor, which absorbs interest accrued before the batch lands.
-      const mk = m && (await m.market(morphoId(mp)));
-      let sharesLeft = e?.shares ?? 0n;
-      const sharesFor = (a) =>
-        (((a * 999n) / 1000n) * (mk.totalBorrowShares + 10n ** 6n)) / (mk.totalBorrowAssets + 1n);
-      for (const [i, q] of quotes.entries()) {
-        await (pool
-          ? send('Withdraw ETH', pool, 'withdraw', [r.collateral.address, q.amountIn, me])
-          : send('Withdraw ETH', m, 'withdrawCollateral', [mp, q.amountIn, me, me]));
-        await swapTx(q, `Swap ETH → ${r.asset.symbol}`);
-        const all = plan.legs[i].repay === 'all';
-        const shares = m && (all ? sharesLeft : sharesFor(q.min));
-        if (m) sharesLeft -= shares;
-        await (pool
-          ? send(all ? 'Repay all' : `Repay ${r.asset.symbol}`, pool, 'repay', [
-              r.asset.address,
-              all ? MAX : q.min,
-              2,
-              me,
-            ])
-          : send(all ? 'Repay all' : `Repay ${r.asset.symbol}`, m, 'repay', [mp, 0n, shares, me, '0x']));
-      }
-    }
-    if (mode === 'close') {
-      // the rest of the collateral comes home as ETH
-      const left = e.col - sum((q) => q.amountIn);
-      await (pool
-        ? send('Withdraw the rest', pool, 'withdraw', [r.collateral.address, MAX, me])
-        : send('Withdraw the rest', m, 'withdrawCollateral', [mp, left, me, me]));
-      if (!reducing) await unwrap(s, r, left);
-    }
-    await flushBatch(what);
-    terminalState.busy = false;
-    log(`${what} done.`, 'ok');
-  } catch (x) {
-    terminalState.batch = null;
-    terminalState.busy = false;
-    log(userError(x), 'bad');
-  } finally {
-    render();
-    await loadPositions();
-  }
-}
 
 function activateView(v, changed) {
   sourceStatus();
@@ -1297,7 +1218,6 @@ function renderActive(view) {
     lend: renderLend,
     lev: renderLev,
     pt: renderPT,
-    fixed: renderFixed,
     swap: renderSwap,
     options: renderOptions,
     perps: renderPerps,
@@ -1306,7 +1226,6 @@ function renderActive(view) {
 }
 
 export {
-  useSuggested,
   switchChain,
   loadPositions,
   log,
@@ -1326,20 +1245,23 @@ export {
   FORK,
   ERC20,
   chainLabel,
-  levMarket,
   scanLoans,
+  freshLoan,
   fmtUsd,
   candidates,
+  num,
   eth,
-  levOk,
-  lev,
   mkey,
   isUsdt,
-  levMarkets,
-  netAt,
   approve,
   send,
+  unwrap,
   MAX,
+  INT_MIN,
+  NATIVE,
+  FLUID_VAULT,
+  allLoans,
+  ensureCollateral,
   MP,
   sourceStatus,
   morphoId,

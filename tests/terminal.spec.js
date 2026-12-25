@@ -1,6 +1,8 @@
 import { LIFI_ROUTERS } from '../src/terminal/contracts.js';
+import { planLegs, targetDebt } from '../src/terminal/lev.js';
+import { planMove } from '../src/terminal/movePlan.js';
 import { test, expect } from 'playwright/test';
-import { AbiCoder, id, TypedDataEncoder } from 'ethers';
+import { AbiCoder, id, keccak256, TypedDataEncoder, verifyTypedData, ZeroAddress } from 'ethers';
 import { readFileSync } from 'node:fs';
 
 const market = JSON.parse(readFileSync(new URL('./markets.json', import.meta.url)));
@@ -215,28 +217,50 @@ test.beforeEach(async ({ page }) => {
   });
   await fixtures(page);
 });
-test('Home and all five credit routes render data and keep the ticket amount', async ({ page }) => {
+const compare = (page, id) => page.locator(id + ' .part-head button').click();
+const routes = (page, id) => page.locator(id + ' .fold .line:not(.head)');
+// Credit and the vaults list every market in sight.
+const markets = (page, id) => page.locator(id + ' button.line');
+const choose = async (page, id, name) => {
+  await page.locator(id).click();
+  await page.locator('.picker-menu:popover-open').getByRole('option', { name }).click();
+};
+
+test('Home and every credit screen render data and keep the amount', async ({ page }) => {
   await page.goto('/');
-  await expect(page.locator('#hWelcome')).toBeVisible();
-  await expect(page.locator('.mapwrap')).toHaveCount(0);
-  await expect(page.locator('#connect')).toBeEnabled();
-  await page.locator('[href="#credit"]').click();
-  await expect(page.locator('#lendRows tr').first()).toContainText('USDC');
+  await expect(page.locator('#homeConnect')).toBeEnabled();
+  await expect(page.locator('#holdings [data-group]')).toHaveCount(5);
+  await page.locator('.side-nav [href="#credit"]').click();
+  await expect(page.locator('#lendRoute .line.best')).toContainText('Gauntlet USDC');
   await page.locator('#lendAmt').fill('250');
-  for (const [hash, selector] of [
-    ['borrow', 'rows'],
-    ['pt', 'ptRows'],
-    ['leverage', 'levRows'],
-    ['fixed', 'fxRows'],
-  ]) {
-    await page.locator('#creditNav [href="#' + hash + '"]').click();
-    await expect(
-      page.locator('#' + selector + ' tr td.proto, #' + selector + ' tr td:nth-child(2)').first(),
-    ).toBeVisible();
-  }
+  await expect(page.locator('#lendPage')).toContainText('11.30% APY');
+  await page.locator('#creditNav [href="#borrow"]').click();
+  await expect(page.locator('#borrowRoute .line.best')).toContainText('Aave');
+  await page.locator('#creditNav [href="#pt"]').click();
+  await expect(page.locator('#ptRoute .line.best')).toContainText('PT-');
+  await choose(page, '#ptDepAsset', /^ETH/);
+  await expect(page.locator('#levRoute .line.best')).toBeVisible();
   await page.locator('#creditNav [href="#lend"]').click();
   await expect(page.locator('#lendAmt')).toHaveValue('250');
+  // A date is a choice on the same screen, and the amount stays.
+  await page.locator('#lendPage .terms button').nth(1).click();
+  await expect(page.locator('#lendRoute .line.best')).toContainText('Morpho Midnight');
+  await expect(page.locator('#lendPage')).toContainText(/by \d+ /);
+  await expect(page.locator('#lendAmt')).toHaveValue('250');
+  await page.locator('#lendPage .terms button').first().click();
+  await expect(page.locator('#lendPage')).toContainText('a year');
 });
+
+test('Home shows an example until a wallet is connected and opens one category at a time', async ({ page }) => {
+  await page.goto('/');
+  const row = (key) => page.locator('[data-group="' + key + '"] > button');
+  await row('Perps').click();
+  await expect(page.locator('[data-group="Perps"]')).toContainText('Long BTC');
+  await row('Yield').click();
+  await expect(page.locator('[data-group="Yield"]')).toContainText('ETH strategy');
+  await expect(page.locator('[data-group="Perps"]')).not.toContainText('Long BTC');
+});
+
 test('wallet dialog shows a compact provider list and no reconnect controls', async ({ page }) => {
   await page.addInitScript(() => {
     window.addEventListener('eip6963:requestProvider', () => {
@@ -276,15 +300,14 @@ test('select wallet and account, show holdings, reload quietly, then explicitly 
   await injectWallets(page);
   await page.goto('/#portfolio');
   await connect(page);
-  await expect(page.locator('#hPortfolio')).toBeVisible();
-  await expect(page.locator('#hBalances')).toContainText('99');
-  await expect(page.locator('#hExchanges')).toContainText('Derive');
+  await page.locator('[data-group="Options"] > button').click();
+  await expect(page.locator('[data-group="Options"]')).toContainText('Derive');
+  await expect(page.locator('[data-group="Options"]')).toContainText('$55');
+  await page.locator('[data-group="Wallet"] > button').click();
+  await expect(page.locator('[data-group="Wallet"]')).toContainText('99 USDC');
   await page.setViewportSize({ width: 320, height: 640 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   await page.setViewportSize({ width: 1440, height: 930 });
-  await page.locator('[data-scope="all"]').click();
-  await page.locator('#hSearch').fill('derive');
-  await expect(page.locator('#hBalances')).toContainText('55');
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('vess-wallet')).owner)).toBe(address);
   await page.evaluate(() => sessionStorage.clear());
   await page.reload();
@@ -300,23 +323,20 @@ test('select wallet and account, show holdings, reload quietly, then explicitly 
   await page.locator('#connect').click();
   await expect(page.locator('#walletChoices button')).toHaveText(['First', 'Second']);
 });
-test('Perps, chart, sidebar, Hyperliquid funding and withdrawal', async ({ page }) => {
+test('Perps, chart, Hyperliquid funding and withdrawal', async ({ page }) => {
   await injectWallets(page);
   await page.goto('/#perps');
   await connect(page);
   await expect(page.locator('#ppTv canvas').first()).toBeAttached();
   await expect(page.locator('#ppEq')).toContainText('100');
-  await expect(page.locator('#railToggle')).toHaveAttribute('aria-expanded', 'false');
-  await page.locator('#railToggle').click();
-  await expect(page.locator('#railToggle')).toHaveAttribute('aria-expanded', 'true');
   await page.setViewportSize({ width: 844, height: 390 });
   await expect
     .poll(() => page.locator('#ppTv').evaluate((chart) => chart.scrollWidth - chart.clientWidth))
     .toBeLessThanOrEqual(1);
   await page.locator('#ppPickBtn').click();
-  await expect(page.locator('#ppPkClose')).toBeInViewport({ ratio: 1 });
-  await expect(page.locator('#ppPkRows .pk-row').first()).toBeInViewport({ ratio: 1 });
-  await page.locator('#ppPkClose').click();
+  await expect(page.locator('#ppPkRows [data-i]').first()).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#ppPick')).toBeHidden();
   await page.setViewportSize({ width: 1440, height: 930 });
   await page.locator('#ppAddFunds').click();
   await expect(page.locator('#fundDialog')).toBeVisible();
@@ -334,40 +354,69 @@ test('Perps, chart, sidebar, Hyperliquid funding and withdrawal', async ({ page 
     true,
   );
 });
-test('Derive ladder, covered calls and cash-secured puts', async ({ page }) => {
+test('Options sizes a call from dollars, prices the chain and finds covered calls and puts', async ({ page }) => {
+  const contract = market.derive.find((r) => r.t === 'C');
+  const quoted = [2100, 2200, 2300].flatMap((k) =>
+    ['C', 'P'].map((t) => ({
+      ...contract,
+      id: `ETH-20270226-${k}-${t}`,
+      k,
+      t,
+      bid: 95,
+      ask: 100,
+      askSz: 50,
+      bidSz: 50,
+      mark: 97,
+      iv: 0.6,
+      delta: t === 'C' ? 0.4 : -0.6,
+      idx: 2000,
+      x: { ...contract.x, step: 0.01, min: 0.1, takerFee: 0.0003, baseFee: 0.5 },
+    })),
+  );
+  await page.route(/api\/options\?u=ETH/, (route) =>
+    route.fulfill({ json: { at: Date.now(), errors: {}, u: 'ETH', rows: quoted } }),
+  );
   await injectWallets(page);
   await page.goto('/#options');
+  const o = page.locator('#optionsPage');
+  await expect(o).toContainText('ETH is at $2,000');
+  // (1000 - 0.5) / (100 + 0.6 fee) = 9.93 contracts
+  await page.locator('#optAmt').fill('1000');
+  await expect(o).toContainText('You get a 9.93 ETH call');
+  await expect(o.getByRole('button', { name: '$2,300' })).toBeVisible();
+  await page.locator('#optAmt').fill('5');
+  await expect(o).toContainText('You get a 0.04 ETH call');
+  await expect(o).toContainText('The smallest order here costs about $10.56');
   await connect(page);
+  await expect(o.locator('.part')).toContainText('no open options on Derive');
+
+  await o.getByRole('link', { name: 'Covered call' }).click();
+  await expect(o.locator('h2').first()).toContainText('Get paid to sell');
+  await expect(o.getByRole('link', { name: 'Covered call' })).toHaveAttribute('aria-current', 'page');
+  await page.locator('#lockAmt').fill('0.001');
+  await expect(o).toContainText('The smallest amount is');
+  await expect(page.locator('#lockGo')).toBeDisabled();
+  await o.getByRole('link', { name: 'Cash-secured put' }).click();
+  await expect(page).toHaveURL(/#options\/puts$/);
+  await expect(o.locator('h2').first()).toContainText('Get paid to buy BTC at $30,000');
+  // The step is 0.025 BTC, so 1,600 at $30,000 locks 1,500.
+  await page.locator('#lockAmt').fill('1600');
+  await expect(o).toContainText('Then your 1,500 USDT0 back');
+
+  await o.getByRole('link', { name: 'All options' }).click();
+  await page.getByRole('button', { name: 'Buy the $2,200 call at 100' }).click();
+  await page.locator('#opSize').fill('0.5');
+  await expect(page.locator('#opTicket')).toContainText('You pay$50.00');
+  await expect(page.locator('#opTicket')).toContainText('Breakeven$2,300');
   await page.locator('#deriveWithdraw').click();
   await page.locator('#wdSub').click();
   await expect(page.locator('#wdSubMenu button').first()).toContainText('55 USDC');
-  await page.keyboard.press('Escape');
-  await page.locator('#wdClose').click();
-  await expect(page.locator('#opUnders')).toContainText('ETH');
-  await expect(page.locator('#opChain')).not.toBeEmpty();
-  for (const [strategy, heading] of [
-    ['calls', 'Covered call'],
-    ['puts', 'Cash-secured put'],
-  ]) {
-    await page.locator('#opNav a[href="#options/' + strategy + '"]').click();
-    await expect(page.locator('#ryskTitle')).toHaveText(heading);
-    await expect(page.locator('#ryskStrikes button').first()).toBeVisible();
-    await page.locator('#ryskNetwork').click();
-    const network = page.locator('#ryskNetworkMenu button').first();
-    if (strategy === 'calls') await expect(network).toContainText('$99.50');
-    else {
-      await expect(network).toContainText('HyperEVM');
-      await expect(network).not.toContainText('$99.50');
-    }
-    await page.keyboard.press('Escape');
-  }
+  expect((await page.evaluate(() => window.requests)).every(([, name]) => !/send|sign/i.test(name))).toBe(true);
 });
-test('mobile drawer and swap route preview', async ({ page }) => {
+test('phone navigation and swap route preview', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
-  await page.locator('#burger').click();
   await page.locator('.side-nav [href="#swap"]').click();
-  await expect(page.locator('#burger')).toHaveAttribute('aria-expanded', 'false');
   await expect.poll(async () => Number(await page.locator('#swOut').textContent())).toBe(0.05);
   await expect(page.locator('#swRoute')).toContainText('Best route');
   await page.locator('#swFromTok').click();
@@ -377,26 +426,26 @@ test('mobile drawer and swap route preview', async ({ page }) => {
 test('borrowing over the limit disables submission and a deposit offers wallet selection', async ({ page }) => {
   await injectWallets(page);
   await page.goto('/#borrow');
-  await expect(page.locator('#rows tr').first().getByRole('button')).toHaveCount(1);
-  await expect(page.locator('#best')).not.toContainText('Fund collateral');
+  await expect(page.locator('#borrowRoute .line.best')).toBeVisible();
   await page.locator('#collateral').fill('0.00001');
-  await expect(page.locator('#rows tr').first().getByRole('button', { name: 'Borrow' })).toBeDisabled();
+  // The loan follows the collateral until it is typed.
+  await expect(page.locator('#amount')).toHaveValue('0');
+  await page.locator('#amount').fill('500');
+  await expect(page.locator('#borrowGo')).toBeDisabled();
+  await expect(page.locator('#borrow .foot')).toContainText('more than Aave lends');
   await expect(page.locator('#collateral')).toHaveValue('0.00001');
-  await expect(page.locator('#best button.cta')).toBeDisabled();
   await page.locator('#creditNav [href="#lend"]').click();
-  const marketRow = page.locator('#lendRows tr').nth(1);
-  await expect(marketRow.getByRole('button')).toHaveCount(1);
-  await marketRow.locator('.proto').click();
-  await expect(page.locator('#lendBest')).toContainText('Felix USDC');
-  await expect(marketRow.locator('button')).toHaveText('Selected');
+  await markets(page, '#lendRoute').nth(1).click();
+  await expect(page.locator('#lendRoute .line.best')).toContainText('Felix USDC');
+  await expect(page.locator('#lendRoute')).toContainText('You picked Felix USDC.');
   await expect(page.locator('#walletDialog')).toBeHidden();
-  await page.locator('#lendBest .cta').click();
+  await page.locator('#lendGo').click();
   await expect(page.locator('#walletChoices button')).toHaveCount(2);
   await page.locator('#walletCancel').click();
   expect(await page.evaluate(() => window.requests)).toHaveLength(0);
 });
 
-test('Yield stays in Vess through vault details, filters, market details and portfolio', async ({ page }) => {
+test('Yield compares vaults and markets on their own pages and never leaves Vess', async ({ page }) => {
   const updatedAt = Date.now();
   const row = {
     asset: 'BTC',
@@ -415,6 +464,7 @@ test('Yield stays in Vess through vault details, filters, market details and por
         vaults: {
           updatedAt,
           stale: true,
+          unlisted: [{ slug: 'orchard', name: 'Orchard' }],
           rows: [
             {
               slug: 'lagoon-usdc',
@@ -447,35 +497,37 @@ test('Yield stays in Vess through vault details, filters, market details and por
   await page.getByRole('link', { name: 'Yield', exact: true }).click();
   await expect(page.locator('#pageTitle')).toHaveText('Yield');
 
-  const y = page.locator('.yield-page');
-  await expect(y.locator('.y-card').first()).toContainText('23%');
-  await expect(y.locator('.y-card').last()).toContainText('No current yield estimate');
-  await expect(y).toContainText('Delayed');
-  await y.locator('.y-card').first().click();
-  await expect(page).toHaveURL(/#yield\/vaults\/lagoon-usdc$/);
-  await y.getByRole('button', { name: 'Deposit', exact: true }).click();
-  await y.getByLabel('You deposit').fill('50');
+  const y = page.locator('#yieldPage');
+  await expect(y.locator('.line.best')).toContainText('Lagoon');
+  // 23% with the 12% fee taken off
+  await expect(y.locator('.line.best')).toContainText('20.2%');
+  await expect(y).toContainText('You can make');
+  await expect(y.locator('.figure.result')).toContainText('$202');
+  await expect(y).toContainText('Orchard is not listed by Lockstep right now.');
+  await expect(y.locator('.foot')).toContainText('Vault data is delayed');
+  await expect(markets(page, '#vaultRoute')).toHaveCount(2);
+  await expect(markets(page, '#vaultRoute').nth(1)).toContainText('None yet');
+  await markets(page, '#vaultRoute').nth(1).click();
+  await expect(page).toHaveURL(/#yield\/vaults\/t3tris$/);
+  await expect(y.locator('.line.best')).toContainText('T3tris');
+  await expect(y).toContainText('No estimate yet, it has not traded');
   await expect(y.getByRole('button', { name: 'Connect wallet' })).toBeVisible();
-  await y.getByRole('button', { name: 'Close vault ticket' }).click();
-  await y.getByRole('link', { name: 'Explore' }).click();
-  const cards = y.locator('.y-markets .y-card');
-  await expect(cards).toHaveCount(2);
-  await y.getByRole('button', { name: 'Derive', exact: true }).click();
-  await expect(cards).toHaveCount(1);
-  await expect(cards).toContainText('14.2%');
-  await expect(cards).toContainText('-2%');
-  await y.getByRole('button', { name: 'ETH', exact: true }).click();
-  await expect(y).toContainText('No markets match');
-  await y.getByRole('button', { name: 'All venues' }).click();
-  await cards.first().click();
+
+  await y.getByRole('link', { name: 'Markets' }).click();
+  await expect(y.locator('.line.best')).toContainText('14.2%');
+  await expect(y.locator('.line.best')).toContainText('−2.0%');
+  await compare(page, '#hedgeRoute');
+  const others = routes(page, '#hedgeRoute');
+  await expect(others).toHaveCount(1);
+  await y.getByRole('button', { name: 'Stocks', exact: true }).click();
+  await expect(y).toContainText('No other market matches');
+  await y.getByRole('button', { name: 'All', exact: true }).click();
+  await others.first().click();
   await expect(page).toHaveURL(/#yield\/explore\/eth-paradex-2027-01-29$/);
-  await expect(y).toContainText('No order will be submitted');
+  await expect(y.getByRole('button', { name: 'View only' })).toBeDisabled();
+  await expect(y).toContainText('Open it on Paradex directly');
   await page.setViewportSize({ width: 375, height: 800 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
-  await y.getByRole('link', { name: 'Portfolio' }).click();
-  await expect(y).toContainText('Connect the wallet');
-  await y.getByRole('link', { name: 'How it works' }).click();
-  await expect(y).toContainText('Managed vaults');
   await expect(y.locator('a[href^="http"]')).toHaveCount(0);
 });
 test('Yield Stats combines vaults with self-custody and keeps working when a source is down', async ({ page }) => {
@@ -519,28 +571,26 @@ test('Yield Stats combines vaults with self-custody and keeps working when a sou
   };
   await page.route('**/api/yield/stats', (route) => route.fulfill({ json: { stats, volume: null } }));
   await page.goto('/#yield');
-  await page.locator('.y-nav').getByRole('link', { name: 'Stats' }).click();
+  const y = page.locator('#yieldPage');
+  await y.getByRole('link', { name: 'Stats' }).click();
   await expect(page).toHaveURL(/#yield\/stats$/);
-  const y = page.locator('.yield-page');
-  await expect(y.locator('.y-under > div > strong')).toHaveText('$5,000');
-  const rows = y.locator('.y-table tbody tr');
-  await expect(rows).toHaveCount(2);
-  await expect(y).toContainText('2 more self-custody positions');
-  await expect(y).toContainText('Derive volume is unavailable');
-  await expect(y).toContainText('Market data is unavailable');
-  await y.getByRole('button', { name: 'Size' }).click();
-  await expect(rows.first()).toContainText('ETH');
-  await y.getByRole('button', { name: 'Size' }).click();
-  await expect(rows.first()).toContainText('BTC');
+  const totals = y.locator('.totals strong');
+  await expect(totals).toHaveText(['$5,000', '4']);
+  await y.getByRole('button', { name: 'See all 2' }).click();
+  await expect(y.locator('.fold .line:not(.head)')).toHaveCount(2);
+  await expect(y).toContainText('2 more are open without a recorded size');
+  await expect(y).not.toContainText('Volume on Derive');
+  await y.getByRole('button', { name: 'See the contracts' }).click();
   await expect(y.getByRole('link', { name: 'Safe on Arbitrum' })).toHaveAttribute('href', /arbiscan.*2222/);
   for (const width of [320, 390, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 800 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   }
   stats = null;
-  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect(y).toContainText('Self-custody positions are missing');
-  await expect(y.locator('.y-under > div > strong')).toHaveText('$1,000');
+  await page.reload();
+  await expect(y).toContainText('own accounts are missing');
+  await expect(totals.first()).toHaveText('$1,000');
+  await expect(y.getByRole('button', { name: 'Try again' })).toBeVisible();
 });
 test('Yield handles a missing feed and recovers from an outage', async ({ page }) => {
   let offline = true;
@@ -549,16 +599,17 @@ test('Yield handles a missing feed and recovers from an outage', async ({ page }
       ? route.fulfill({ status: 503, json: { error: { code: 'LOCKSTEP_UNAVAILABLE' } } })
       : route.fulfill({ json: { vaults: null, markets: { updatedAt: Date.now(), rows: [] } } }),
   );
-  await page.goto('/#yield');
-  await expect(page.locator('.yield-page')).toContainText('Lockstep data is unavailable');
+  await page.goto('/#yield/explore');
+  const y = page.locator('#yieldPage');
+  await expect(y).toContainText('Market data is unavailable');
   offline = false;
-  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect(page.locator('.yield-page')).toContainText('Vault data is unavailable');
-  await page.locator('.y-nav a[href="#yield/explore"]').click();
-  await expect(page.locator('.yield-page')).toContainText('No active markets');
+  await y.getByRole('button', { name: 'Try again' }).click();
+  await expect(y).toContainText('No market is open right now');
+  await y.getByRole('link', { name: 'Vaults' }).click();
+  await expect(y).toContainText('Vault data is unavailable');
 });
 
-test('Yield verifies Lagoon, reviews exact USDC amounts, withdrawals and claims without signing', async ({
+test('Yield verifies Lagoon and asks the wallet for the exact approval, withdrawal and claims', async ({
   page,
 }) => {
   const abi = AbiCoder.defaultAbiCoder();
@@ -602,31 +653,49 @@ test('Yield verifies Lagoon, reviews exact USDC amounts, withdrawals and claims 
       headers: { 'access-control-allow-origin': '*' },
     });
   });
+  // The wallet refuses every transaction, so the test reads what it was asked to sign.
+  await page.addInitScript(() => {
+    window.sent = [];
+    window.borrowRpc = (method, params) => {
+      if (method === 'eth_estimateGas' || method === 'eth_blockNumber') return '0x5208';
+      if (method !== 'eth_sendTransaction') return;
+      window.sent.push(params[0]);
+      throw Object.assign(Error('User rejected the request.'), { code: 4001 });
+    };
+  });
   await page.goto('/#yield/vaults/lagoon-usdc');
   await connect(page);
-  const y = page.locator('.yield-page');
-  await y.getByRole('button', { name: 'Deposit', exact: true }).click();
-  await y.getByLabel('You deposit').fill('25.05');
-  await expect(y).toContainText('20.04');
-  const cancel = async (title, amount) => {
-    await expect(page.locator('#reviewTitle')).toHaveText(title);
-    await expect(page.locator('#reviewMessage')).toContainText(amount);
-    await expect(page.locator('#reviewMessage')).toContainText(vault.contract);
-    await page.locator('#reviewDialog button[value=cancel]').click();
+  const y = page.locator('#yieldPage');
+  const usdc = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
+  const word = (n) => BigInt(n).toString(16).padStart(64, '0');
+  const asked = async (count, to, signature, amount) => {
+    await expect.poll(() => page.evaluate(() => window.sent.length)).toBe(count);
+    const last = (await page.evaluate(() => window.sent)).at(-1);
+    expect(last.to.toLowerCase()).toBe(to);
+    expect(last.data.slice(0, 10)).toBe(id(signature).slice(0, 10));
+    expect(last.data).toContain(word(amount));
+    await expect(y).toContainText('Cancelled in your wallet');
   };
-  await y.getByRole('button', { name: 'Review deposit' }).click();
-  await cancel('Request deposit', 'Approve exactly 25.05 USDC');
-  await y.locator('.y-ticket').getByRole('button', { name: 'Withdraw', exact: true }).click();
-  await y.getByLabel('You withdraw').fill('6');
-  await expect(y.getByRole('button', { name: 'Insufficient balance' })).toBeDisabled();
-  await y.getByLabel('You withdraw').fill('1.5');
-  await y.getByRole('button', { name: 'Review withdrawal' }).click();
-  await cancel('Request withdrawal', '1.5 lockstepUSDC');
-  await y.getByRole('button', { name: 'Claim USDC' }).click();
-  await cancel('Claim USDC', '3.0 USDC');
-  await y.getByRole('button', { name: 'Claim shares' }).click();
-  await cancel('Claim shares', '2.0 lockstepUSDC');
-  expect((await page.evaluate(() => window.requests)).every(([, name]) => !/send|sign/i.test(name))).toBeTruthy();
+  await page.locator('#vaultAmt').fill('25.05');
+  await y.getByRole('button', { name: 'Deposit 25.05 USDC' }).click();
+  await asked(1, usdc, 'approve(address,uint256)', 25050000);
+  expect((await page.evaluate(() => window.sent))[0].data).toContain(vault.contract.slice(2));
+
+  const mine = y.locator('[data-vault="lagoon-usdc"]');
+  await mine.getByRole('button', { name: 'Withdraw', exact: true }).click();
+  const shares = mine.getByLabel('Lagoon shares to withdraw');
+  await expect(shares).toHaveValue('5');
+  await shares.fill('6');
+  await expect(mine).toContainText('You have 5 shares');
+  await expect(mine.getByRole('button', { name: 'Request withdrawal' })).toBeDisabled();
+  await shares.fill('1.5');
+  await expect(mine).toContainText('$1.88');
+  await mine.getByRole('button', { name: 'Request withdrawal' }).click();
+  await asked(2, vault.contract, 'requestRedeem(uint256,address,address)', 1500000000000000000n);
+  await mine.getByRole('button', { name: 'Claim USDC' }).click();
+  await asked(3, vault.contract, 'withdraw(uint256,address,address)', 3000000);
+  await mine.getByRole('button', { name: 'Claim shares' }).click();
+  await asked(4, vault.contract, 'mint(uint256,address)', 2000000000000000000n);
 });
 
 test('Derive matches the public unsigned quote preview and rejects modified prices, sides or fees', async () => {
@@ -766,69 +835,63 @@ test('Yield requests, reviews and cancels an atomic Derive quote with an isolate
   });
   await page.goto('/#yield/explore/btc-derive');
   await connect(page);
-  const ticket = page.locator('.y-ticket');
-  await ticket.getByLabel('Size per leg').fill('0.1');
-  await ticket.getByRole('button', { name: 'Request quote' }).click();
-  await ticket.getByRole('button', { name: 'Review best quote' }).click();
-  await expect(page.locator('#reviewMessage')).toContainText('Maximum fee $20');
-  await expect(page.locator('#reviewMessage')).toContainText('sell 0.1 BTC-PERP');
-  await page.locator('#reviewDialog button[value=cancel]').click();
-  await ticket.getByRole('button', { name: 'Cancel request' }).click();
-  await expect(ticket).toContainText('Quote request cancelled');
+  const order = page.locator('[data-order]');
+  await page.locator('#hedgeAmt').fill('100');
+  await expect(order).toContainText('The smallest size here is 0.01 BTC');
+  await page.locator('#hedgeAmt').fill('4430');
+  await expect(order).toContainText('0.1 BTC in each trade');
+  await order.getByRole('button', { name: 'Get a quote' }).click();
+  await order.getByRole('button', { name: 'See the price' }).click();
+  await expect(order).toContainText('Maximum fee$20.00');
+  await expect(order).toContainText('Sell 0.1 BTC-PERP');
+  await expect(order.getByRole('button', { name: 'Accept and open' })).toBeEnabled();
+  await order.getByRole('button', { name: 'Cancel request' }).click();
+  await expect(order).toContainText('Request cancelled');
   expect(seen).not.toContain('execute_quote');
   expect(
     await page.evaluate(() => window.requests.some(([, method]) => /signTypedData|sendTransaction/.test(method))),
   ).toBe(false);
 });
 
-test('collapsed sidebar keeps its toggle and navigation inside the rail', async ({ page }) => {
+test('the rail keeps its icons in view and names each section on hover', async ({ page }) => {
   await page.goto('/');
   const side = page.locator('#side');
-  await side.getByRole('button', { name: 'Collapse sidebar' }).click();
-  const toggle = side.getByRole('button', { name: 'Expand sidebar' });
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(side.getByRole('navigation').getByRole('link')).toHaveCount(6);
-  expect(
-    await side.evaluate((rail) => {
-      const bounds = rail.getBoundingClientRect();
-      return (
-        rail.scrollWidth === rail.clientWidth &&
-        [...rail.querySelectorAll('a, img, #railToggle, .side-nav svg')].every((item) => {
-          const box = item.getBoundingClientRect();
-          return box.width > 0 && box.left >= bounds.left && box.right <= bounds.right;
-        })
-      );
-    }),
-  ).toBe(true);
+  await expect(side.locator('.side-nav a')).toHaveText([
+    'Home',
+    'Yield',
+    'Credit',
+    'Perps',
+    'Options',
+    'Swap & Bridge',
+  ]);
+  expect((await side.boundingBox()).width).toBe(76);
+  await side.hover();
+  await expect.poll(async () => (await side.boundingBox()).width).toBe(216);
   await side.getByRole('link', { name: 'Credit' }).click();
   await expect(page.locator('#pageTitle')).toHaveText('Credit');
-  await page.reload();
-  await toggle.click();
-  await expect(side.locator('.side-nav a span').first()).toBeVisible();
-  await page.setViewportSize({ width: 740, height: 320 });
-  await page.locator('#burger').click();
-  await side.getByRole('button', { name: 'Close menu' }).click();
-  await expect(side).toBeHidden();
-  await page.locator('#burger').click();
+  await page.setViewportSize({ width: 390, height: 640 });
   await side.getByRole('link', { name: 'Swap & Bridge' }).click();
   await expect(page.locator('#swFromTok')).toBeVisible();
 });
 
-test('main sections fit phones, tablets and desktop widths with the sidebar expanded', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('vess-sidebar', 'expanded'));
+test('main sections fit phones, tablets and desktop widths', async ({ page }) => {
   await page.goto('/');
   for (const [hash, selector] of [
-    ['home', '#hWelcome'],
-    ['lend', '#lendRows button'],
-    ['borrow', '#rows button'],
-    ['pt', '#ptRows tr'],
-    ['leverage', '#levRows tr'],
-    ['fixed', '#fxRows tr'],
+    ['home', '#homeConnect'],
+    ['lend', '#lendRoute .best'],
+    ['borrow', '#borrowRoute .best'],
+    ['pt', '#ptRoute .best'],
+    ['leverage', '#levRoute .best'],
     ['perps', '#ppPickBtn'],
-    ['options', '#opChain'],
-    ['options/calls', '#ryskStrikes button'],
+    ['options', '#optionsPage'],
+    ['options/down', '#optionsPage'],
+    ['options/ladder', '#chainPage'],
+    ['options/calls', '#optionsPage'],
+    ['options/puts', '#optionsPage'],
     ['swap', '#swFromTok'],
-    ['yield/guide', '.yield-page h1'],
+    ['yield', '#yieldPage'],
+    ['yield/explore', '#yieldPage'],
   ]) {
     await page.evaluate((hash) => {
       location.hash = hash;
@@ -837,7 +900,7 @@ test('main sections fit phones, tablets and desktop widths with the sidebar expa
     for (const width of [320, 390, 768, 901, 1024, 1181, 1280, 1440]) {
       await page.setViewportSize({ width, height: 800 });
       const overflow = await page.evaluate(() =>
-        [...document.querySelectorAll('html, .market-nav, .panel-h, .table-wrap:has(#lendRows, #rows)')]
+        [...document.querySelectorAll('html, .modes, .panel-h, .line, .holding, .foot')]
           .filter((el) => el.clientWidth && el.scrollWidth > el.clientWidth + 1)
           .map((el) => el.id || el.className || el.tagName),
       );
@@ -846,7 +909,7 @@ test('main sections fit phones, tablets and desktop widths with the sidebar expa
   }
 });
 
-test('Merkl shows token, eligibility and claim link separately from market selection', async ({ page }) => {
+test('Rewards show their token and end date, and the claim stays on Merkl', async ({ page }) => {
   const merkl = { tokens: ['MORPHO'], apr: 0.03, endsAt: expiry, description: 'Eligible depositors only.' };
   await page.route('**/api/rates', (route) =>
     route.fulfill({
@@ -859,25 +922,20 @@ test('Merkl shows token, eligibility and claim link separately from market selec
   );
   await injectWallets(page);
   await page.goto('/#lend');
-  const row = page.locator('#lendRows tr').nth(1);
-  await expect(page.locator('#lendMerkl')).toHaveText('Merkl rewards · 1');
+  await expect(page.locator('#lendMerkl')).toHaveText('With rewards (1)');
   await page.locator('#lendMerkl').click();
-  await expect(page.locator('#lendRows tr')).toHaveCount(1);
-  await expect(page.locator('#lendBest')).toContainText('Felix USDC');
+  await expect(page.locator('#lendRoute .line.best')).toContainText('Felix USDC');
+  await expect(page.locator('#lendRoute .line.best')).toContainText('Plus 3.00% in MORPHO until');
   await page.locator('#lendMerkl').click();
-  await row.locator('summary').click();
-  await expect(row).toContainText('Eligible depositors only.');
-  await expect(page.locator('#lendBest')).toContainText('Gauntlet USDC');
-  await row.locator('button').click();
-  await expect(page.locator('#lendBest .merkl-rate')).toContainText('3.00% APR in MORPHO');
+  await expect(page.locator('#lendRoute .line.best')).toContainText('Gauntlet USDC');
+  await markets(page, '#lendRoute').nth(1).click();
   await page.locator('#lendAmt').fill('123');
-  await expect(page.locator('#lendBest')).toContainText('Felix USDC');
+  await expect(page.locator('#lendRoute .line.best')).toContainText('Felix USDC');
   await page.goto('/#portfolio');
   await connect(page);
-  await expect(page.locator('#hRewards')).toContainText('MORPHO');
+  await expect(page.locator('#hRewards')).toContainText('$4.00 of rewards is ready to claim');
   await expect(page.locator('#hRewards a')).toHaveAttribute('href', 'https://app.merkl.xyz/users/' + address);
   await expect(page.locator('#hRewards a')).toContainText('Claim on Merkl');
-  await expect(page.locator('#hRewards tbody tr').last().locator('td.num')).toHaveText(['2', '1', '6']);
 });
 test('waits for balances, hides dust without changing net worth and selects a funded source', async ({ page }) => {
   let finish;
@@ -889,28 +947,36 @@ test('waits for balances, hides dust without changing net worth and selects a fu
     await route.fulfill({ json: { 1: [{ ...token(1), logoURI: 'https://assets.coingecko.com/fixture.png' }] } });
   });
   await injectWallets(page);
+  await page.addInitScript((owner) => {
+    const day = (ago) => new Date(Date.now() - ago * 864e5).toISOString().slice(0, 10);
+    const days = [
+      { day: day(2), net: 90, Wallet: 90 },
+      { day: day(1), net: 95, Wallet: 95 },
+    ];
+    localStorage.setItem('vess-history:' + owner, JSON.stringify(days));
+  }, address);
   await page.goto('/#portfolio');
   await connect(page);
-  await expect(page.locator('#hPortfolio .pf-shimmer').first()).toBeVisible();
-  await expect(page.locator('#hPortfolio')).not.toContainText('$');
+  await expect(page.locator('#hNet .pf-shimmer')).toBeVisible();
+  await expect(page.locator('#homeView')).not.toContainText('$');
   finish();
-  await expect(page.locator('#hBalances')).toContainText('SMALL');
-  const net = await page.locator('#hPortfolio .pf-net').innerText();
-  await page.locator('#hHideSmall').check();
-  await expect(page.locator('#hBalances')).not.toContainText('SMALL');
-  await expect(page.locator('#hPortfolio .pf-net')).toHaveText(net);
-  await page.locator('#hChain').click();
-  const network = page.locator('#hChainMenu button').first();
-  await expect(network).toContainText('Ethereum');
-  await expect(page.locator('#hChainMenu [data-value="5042"] img')).toHaveAttribute('src', '/networks/5042.svg');
-  await expect(network).toContainText('$99.50');
-  await expect(network).toContainText('99 USDC');
-  await expect(page.locator('#hChainMenu')).not.toContainText('Holdings');
-  await page.locator('#hChainMenu input').fill('ethereum');
-  await page.locator('#hChainMenu input').press('Enter');
-  await expect(page.locator('#hChain')).toHaveText('Ethereum');
+  const wallet = page.locator('[data-group="Wallet"]');
+  await wallet.locator('> button').click();
+  await expect(wallet).toContainText('99 USDC');
+  await expect(wallet).not.toContainText('SMALL');
+  const net = await page.locator('#hNet').innerText();
+  await wallet.getByRole('button', { name: 'Show 1 small balance' }).click();
+  await expect(wallet).toContainText('SMALL');
+  await expect(page.locator('#hNet')).toHaveText(net);
+  // An incomplete scan must not be written into the history, but earlier days still draw the chart.
+  await expect(page.locator('.notice').first()).toContainText('Some balances are missing');
+  await expect(page.locator('.plot')).toBeVisible();
+  expect(await page.evaluate((a) => JSON.parse(localStorage.getItem('vess-history:' + a)).length, address)).toBe(
+    2,
+  );
   await page.goto('/#lend');
-  await page.locator('#lendBest .fund-link').click();
+  await expect(page.locator('#lendPage')).toContainText('You have no USDC yet');
+  await page.locator('#lendGo').click();
   await expect(page.locator('#fundChain')).toHaveText('Ethereum');
   await expect(page.locator('#fundToken')).toContainText('USDC');
   await page.locator('#fundToken').click();
@@ -961,8 +1027,24 @@ test('Credit and Swap show funded networks first and preserve exact wallet units
       },
     }),
   );
+  const arbitrum = {
+    ...market.rates.lend.find((r) => r.tx.kind === 'aave'),
+    chainId: 42161,
+    chain: 'Arbitrum',
+    asset: token(42161),
+    tx: { kind: 'aave', pool: '0x794a61358d6845594f94dc1db02a252b5b4814ad' },
+  };
+  await page.route('**/api/rates', (route) =>
+    route.fulfill({ json: { ...market.rates, lend: [...market.rates.lend, arbitrum] } }),
+  );
   await page.goto('/#lend');
   await connect(page);
+  // Credit starts from the biggest holding and lists the rest of the wallet before anything else.
+  await expect(page.locator('#lendAmt')).toHaveValue('1');
+  await expect(page.locator('#lendRoute .line.best')).toContainText('Your USDC is here');
+  await page.locator('#lendAsset').click();
+  await expect(page.locator('.picker-menu:popover-open p')).toHaveText(['In your wallet', 'Needs a swap first']);
+  await page.keyboard.press('Escape');
   await page.locator('#lendDD').click();
   const first = page.locator('#lendDDMenu button').first();
   await expect(first).toContainText('1.234567890123456789 ETH');
@@ -988,11 +1070,13 @@ test('Credit and Swap show funded networks first and preserve exact wallet units
   await expect(page.locator('#swToks button').nth(1)).not.toContainText('1.000001');
   await page.locator('#swPickClose').click();
   await page.goto('/#home');
-  await expect(page.locator('#hBalances')).toContainText('1.234567890123456789');
+  await page.locator('[data-group="Wallet"] > button').click();
+  await expect(page.locator('[data-group="Wallet"]')).toContainText('1.23457 ETH');
   await page.setViewportSize({ width: 360, height: 720 });
-  await page.locator('#hChain').click();
-  await expect(page.locator('#hChainMenu')).toBeInViewport({ ratio: 1 });
-  expect(await page.locator('#hChainMenu').evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1);
+  await page.goto('/#lend');
+  await page.locator('#lendDD').click();
+  await expect(page.locator('#lendDDMenu')).toBeInViewport({ ratio: 1 });
+  expect(await page.locator('#lendDDMenu').evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1);
 });
 
 test('every supported network has a local, decodable logo without provider metadata', async ({ page }) => {
@@ -1003,6 +1087,7 @@ test('every supported network has a local, decodable logo without provider metad
   }));
   await page.route('https://li.quest/v1/chains**', (route) => route.fulfill({ json: { chains: networks } }));
   await page.goto('/#swap');
+  await expect(page.locator('#swRoute')).toContainText('Best route');
   await page.locator('#swFromTok').click();
   await expect(page.locator('#swFromTok .c img')).toHaveAttribute('src', '/networks/42161.svg');
   const icons = page.locator('#swChains [data-chain] img');
@@ -1046,6 +1131,7 @@ async function borrowFixture(page) {
   await page.route('**/api/rates', (route) => route.fulfill({ json: { ...market.rates, rates } }));
   await page.goto('/#borrow');
   await connect(page);
+  await page.locator('#amount').fill('500');
   await page.locator('#collateral').fill('1');
   await page.evaluate(() => {
     window.borrowRpc = (method, params) => {
@@ -1058,8 +1144,8 @@ async function borrowFixture(page) {
 }
 test('Borrow checks ETH plus WETH before asking the wallet for any approvals', async ({ page }) => {
   await borrowFixture(page);
-  await page.locator('#best .cta').click();
-  await expect(page.locator('#fundTarget')).toContainText('0.25 WETH more on Ethereum');
+  await page.locator('#borrowGo').click();
+  await expect(page.locator('#fundTarget')).toContainText('0.25 ETH more on Ethereum');
   expect(await page.evaluate(() => window.requests.some(([, m]) => /switch|sign|send|Capabilities/.test(m)))).toBe(
     false,
   );
@@ -1076,7 +1162,7 @@ test('Borrow checks ETH plus WETH before asking the wallet for any approvals', a
       return read(method, params);
     };
   });
-  await page.locator('#best .cta').click();
+  await page.locator('#borrowGo').click();
   await expect.poll(() => page.evaluate(() => window.calls?.length)).toBe(4);
   expect(await page.evaluate(() => BigInt(window.calls[0].value).toString())).toBe('450000000000000000');
   await expect(page.locator('#fundDialog')).toBeHidden();
@@ -1096,7 +1182,7 @@ test('Borrow waits for consent before a wallet upgrade and never retries a rejec
       return read(method, params);
     };
   });
-  await page.locator('#best .cta').click();
+  await page.locator('#borrowGo').click();
   await expect(page.locator('#reviewTitle')).toHaveText('Enable wallet batching');
   expect(await page.evaluate(() => window.bundle)).toBeUndefined();
   await page.locator('#reviewAccept').click();
@@ -1106,7 +1192,7 @@ test('Borrow waits for consent before a wallet upgrade and never retries a rejec
     from: address,
     chainId: '0x1',
   });
-  await expect(page.locator('#best .cta')).toBeEnabled();
+  await expect(page.locator('#borrowGo')).toBeEnabled();
   expect(
     await page.evaluate(() => window.requests.filter(([, m]) => /send|sign/i.test(m)).map(([, m]) => m)),
   ).toEqual(['wallet_sendCalls']);
@@ -1127,7 +1213,7 @@ test('Unknown wallet code cannot enable smart signing or start separate Borrow t
       return read(method, params);
     };
   });
-  await page.locator('#best .cta').click();
+  await page.locator('#borrowGo').click();
   await expect(page.locator('#reviewAccept')).toHaveText('Continue with 4 transactions');
   await page.locator('#reviewDialog button[value=cancel]').click();
   expect(await page.evaluate(() => window.requests.some(([, m]) => /send|sign/i.test(m)))).toBe(false);
@@ -1205,7 +1291,8 @@ test('A collateral transfer returns to the exact Borrow market for review withou
     },
     { address, hash, router },
   );
-  await page.locator('#rows tr').nth(1).getByRole('button', { name: 'Borrow' }).click();
+  await markets(page, '#borrowRoute').filter({ hasText: 'Fluid' }).click();
+  await page.locator('#borrowGo').click();
   await expect(page.locator('#fundTarget')).toContainText('0.5 ETH more on Ethereum');
   await page.locator('#fundAmt').fill('1');
   await page.locator('#fundGo').click();
@@ -1216,11 +1303,12 @@ test('A collateral transfer returns to the exact Borrow market for review withou
   await page.locator('#fundGo').click();
   await expect(page.locator('#fundGo')).toHaveText('Review loan');
   await page.reload();
-  await expect(page.locator('#rows tr')).toHaveCount(2);
+  await expect(page.locator('#borrowRoute .line.best')).toBeVisible();
   await page.locator('#fundTrack').click();
   await page.locator('#fundGo').click();
   await expect(page.locator('#fundDialog')).toBeHidden();
-  await expect(page.locator('#best .cta')).toHaveText('Borrow 500 USDC on Fluid');
+  await expect(page.locator('#amount')).toHaveValue('500');
+  await expect(page.locator('#borrowRoute .line.best')).toContainText('Fluid');
   await expect(page.locator('#collateral')).toHaveValue('1');
   expect(await page.evaluate(() => window.requests.some(([, m]) => /sign|send|Capabilities/.test(m)))).toBe(false);
 });
@@ -1238,10 +1326,1123 @@ test('Borrow checks collateral on the market network before switching the wallet
   });
   await page.goto('/#borrow');
   await connect(page);
+  await page.locator('#amount').fill('500');
   await page.locator('#collateral').fill('1');
-  await page.locator('#rows tr').first().getByRole('button', { name: 'Borrow' }).click();
+  await page.locator('#borrowGo').click();
   await expect(page.locator('#fundTarget')).toContainText('0.6 WETH more on Celo to borrow 500 USDC');
   expect(await page.evaluate(() => window.requests.some(([, m]) => /switch|sign|send|Capabilities/.test(m)))).toBe(
     false,
   );
+});
+
+const word = (n) => BigInt(n).toString(16).padStart(64, '0');
+const selector = (signature) => id(signature).slice(0, 10);
+test('An open loan can be repaid in part, and the wallet gets exactly that amount', async ({ page }) => {
+  await injectWallets(page);
+  const usdc = { ...token(1), address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', usd: 1 },
+    wbtc = { symbol: 'WBTC', decimals: 8, address: '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599', usd: 50000 },
+    tuple = '(address,address,address,address,uint256)';
+  const loan = {
+    protocol: 'Morpho',
+    chainId: 1,
+    chain: 'Ethereum',
+    market: 'WBTC / USDC',
+    apy: 0.04,
+    ltv: 0.8,
+    lt: 0.86,
+    colApy: 0,
+    liquidityUsd: 9e6,
+    asset: usdc,
+    collateral: wbtc,
+    tx: {
+      kind: 'morpho',
+      morpho: '0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb',
+      marketParams: {
+        loanToken: usdc.address,
+        collateralToken: wbtc.address,
+        oracle: '0x' + '55'.repeat(20),
+        irm: '0x' + '66'.repeat(20),
+        lltv: '860000000000000000',
+      },
+    },
+  };
+  await page.route('**/api/rates', (route) =>
+    route.fulfill({ json: { ...market.rates, loans: [...market.rates.rates, loan] } }),
+  );
+  await page.goto('/#borrow');
+  await page.evaluate(
+    ({ position, state, balance, allowance, loans }) => {
+      window.borrowRpc = (method, params) => {
+        const sig = params?.[0]?.data?.slice(0, 10);
+        if (method === 'eth_call' && sig === position.sig) return position.data;
+        if (method === 'eth_call' && sig === state.sig) return state.data;
+        if (method === 'eth_call' && sig === balance) return '0x' + 5000000000n.toString(16).padStart(64, '0');
+        if (method === 'eth_call' && sig === allowance) return '0x' + '0'.repeat(64);
+        if (method === 'wallet_switchEthereumChain') return null;
+        if (method === 'wallet_getCapabilities') return { '0x1': { atomic: { status: 'supported' } } };
+        if (method === 'wallet_sendCalls') {
+          window.calls = params[0].calls;
+          throw Error('Simulated cancellation');
+        }
+        return loans;
+      };
+    },
+    {
+      // half a WBTC locked, 10,000 USDC owed
+      position: {
+        sig: selector('position(bytes32,address)'),
+        data: '0x' + word(0) + word(10000000000000000n) + word(50000000),
+      },
+      state: {
+        sig: selector('market(bytes32)'),
+        data: '0x' + word(0) + word(0) + word(1000000000000n) + word(1000000000000000000n) + word(0) + word(0),
+      },
+      balance: selector('balanceOf(address)'),
+      allowance: selector('allowance(address,address)'),
+    },
+  );
+  await connect(page);
+  const row = page.locator('#tab-positions button.line');
+  await expect(row).toContainText('10,000 USDC');
+  await expect(row).toContainText('0.5 WBTC');
+  await expect(row).toContainText('$23,256');
+  await row.click();
+  await page.locator('#loanAmt').fill('4000');
+  const manage = page.locator('#tab-positions .manage');
+  await expect(manage).toContainText('10,000 to 6,000 USDC');
+  await expect(manage).toContainText('$23,256 to $13,953');
+  await manage.getByRole('button', { name: 'Pay back' }).last().click();
+  await expect.poll(() => page.evaluate(() => window.calls?.length)).toBe(2);
+  const [approval, repay] = await page.evaluate(() => window.calls);
+  const abi = AbiCoder.defaultAbiCoder();
+  expect(BigInt(abi.decode(['address', 'uint256'], '0x' + approval.data.slice(10))[1])).toBe(4000000000n);
+  expect(repay.data.slice(0, 10)).toBe(selector(`repay(${tuple},uint256,uint256,address,bytes)`));
+  const [, assets, shares, owner] = abi.decode(
+    [tuple, 'uint256', 'uint256', 'address', 'bytes'],
+    '0x' + repay.data.slice(10),
+  );
+  expect([assets, shares, owner.toLowerCase()]).toEqual([4000000000n, 0n, address]);
+  // More than the lender allows is stopped before the wallet opens.
+  await manage.getByRole('button', { name: 'Borrow more' }).first().click();
+  await page.locator('#loanAmt').fill('12000');
+  await expect(manage).toContainText('That is more than this loan allows');
+  await expect(manage.locator('.go')).toBeDisabled();
+});
+
+test('A Hyperliquid position shows on Home once and can be closed after a reload', async ({ page }) => {
+  await injectWallets(page);
+  const info = {
+    userAbstraction: 'unifiedAccount',
+    spotClearinghouseState: { balances: [{ coin: 'USDC', token: 0, total: '12.4', hold: '1.67' }] },
+    clearinghouseState: {
+      time: Date.now(),
+      marginSummary: { accountValue: '0' },
+      withdrawable: '0',
+      assetPositions: [
+        {
+          type: 'oneWay',
+          position: {
+            coin: 'ETH',
+            szi: '0.02',
+            entryPx: '1990',
+            positionValue: '40',
+            unrealizedPnl: '0.2',
+            returnOnEquity: '0.1',
+            liquidationPx: '1500',
+            marginUsed: '2',
+            leverage: { type: 'cross', value: 20 },
+          },
+        },
+      ],
+    },
+  };
+  await page.route('https://api.hyperliquid.xyz/info', (route) => {
+    const { type, dex } = route.request().postDataJSON();
+    if (!info[type]) return route.fallback();
+    return route.fulfill({
+      json: dex && type === 'clearinghouseState' ? { ...info[type], assetPositions: [] } : info[type],
+      headers: { 'access-control-allow-origin': '*' },
+    });
+  });
+  await page.goto('/#home');
+  await connect(page);
+  const perps = page.locator('[data-group="Perps"]');
+  await expect(perps).toContainText('1 position');
+  await expect(perps.locator('> button')).toContainText('$12');
+  await perps.locator('> button').click();
+  await expect(perps).toContainText('Long ETH, 20×');
+  await expect(perps).toContainText('10.4 USDC');
+
+  // Without a trading key the button asks for one instead of being greyed out.
+  await page.locator('.side-nav [href="#perps"]').click();
+  const close = page.locator('#ppRows [data-cp]');
+  await expect(close).toBeEnabled();
+  await close.click();
+  await expect
+    .poll(() => page.evaluate(() => window.requests.some(([, m]) => /signTypedData/i.test(m))))
+    .toBe(true);
+  // Fees show before a size is entered, and only the open market is marked in the list.
+  await page.locator('#ppVenueBtn').click();
+  await expect(page.locator('#ppVenues .t-row').first()).toContainText('%');
+  await page.keyboard.press('Escape');
+  await page.locator('#ppPickBtn').click();
+  await expect(page.locator('#ppPkRows .kb')).toHaveCount(0);
+  await expect(page.locator('#ppPkRows [aria-selected=true]')).toHaveCount(1);
+});
+
+test('Perps sits in the same column as Credit and the size drives the margin', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 930 });
+  const column = (selector) =>
+    page.locator(selector).evaluate((e) => [e.getBoundingClientRect().left, e.getBoundingClientRect().width]);
+  await page.goto('/#lend');
+  const credit = await column('#lendPage .pair');
+  await page.locator('.side-nav [href="#perps"]').click();
+  await expect(page.locator('#ppMargin')).toHaveText('$1,000');
+  expect(await column('#ppTicket .pair')).toEqual(credit);
+  await expect(page.locator('#ppGo')).toBeInViewport({ ratio: 1 });
+  await page.locator('#ppQuick').getByRole('button', { name: '10,000' }).click();
+  await expect(page.locator('#ppMargin')).toHaveText('$2,000');
+  await expect(page.locator('#perpsView .figure-in span')).toHaveText('10,000');
+  await page.locator('#ppSide').getByRole('button', { name: 'Short' }).click();
+  await expect(page.locator('#ppSum')).toContainText('$2,360');
+});
+
+test('One Hyperliquid approval lasts across reloads: open, close and cancel without asking the wallet again', async ({
+  page,
+}) => {
+  globalThis.window ??= globalThis;
+  const { HL } = await import('../src/terminal/hl.js');
+  await injectWallets(page);
+  await page.addInitScript(() => {
+    window.borrowRpc = (method, params) => {
+      if (method !== 'eth_signTypedData_v4') return;
+      const asked = JSON.parse(sessionStorage.getItem('asked') || '[]');
+      sessionStorage.setItem('asked', JSON.stringify([...asked, JSON.parse(params[1]).primaryType]));
+      return '0x' + '11'.repeat(32) + '22'.repeat(32) + '1b';
+    };
+  });
+  let agent = null;
+  let builderFee = 0;
+  let position = '0.02';
+  let orders = [{ coin: 'ETH', side: 'B', sz: '0.01', limitPx: '1500', oid: 77, orderType: 'Limit' }];
+  const sent = [];
+  const json = (route, body) => route.fulfill({ json: body, headers: { 'access-control-allow-origin': '*' } });
+  await page.route('https://api.hyperliquid.xyz/exchange', (route) => {
+    const { action, nonce, signature } = route.request().postDataJSON();
+    if (action.type === 'approveAgent') agent = action.agentAddress === ZeroAddress ? null : action.agentAddress;
+    else if (action.type === 'approveBuilderFee') builderFee = 100;
+    else {
+      // Every order must carry a signature from the approved key.
+      const signer = verifyTypedData(
+        { name: 'Exchange', version: '1', chainId: 1337, verifyingContract: ZeroAddress },
+        {
+          Agent: [
+            { name: 'source', type: 'string' },
+            { name: 'connectionId', type: 'bytes32' },
+          ],
+        },
+        { source: 'a', connectionId: HL.actionHash(action, null, nonce, null) },
+        signature,
+      );
+      if (signer.toLowerCase() !== agent)
+        return json(route, { status: 'err', response: 'User or API Wallet ' + signer + ' does not exist.' });
+    }
+    sent.push(action);
+    if (action.type === 'cancel') {
+      const gone = action.cancels.map((c) => c.o);
+      orders = orders.filter((o) => !gone.includes(o.oid));
+    }
+    if (action.type !== 'order') return json(route, { status: 'ok', response: { type: 'default' } });
+    if (action.grouping === 'positionTpsl') {
+      const exits = action.orders.map(({ t: { trigger } }, i) => ({
+        coin: 'ETH',
+        oid: 100 * sent.length + i,
+        side: 'A',
+        sz: '0.02',
+        limitPx: '1',
+        isTrigger: true,
+        isPositionTpsl: true,
+        reduceOnly: true,
+        triggerPx: trigger.triggerPx,
+        orderType: trigger.tpsl === 'tp' ? 'Take Profit Market' : 'Stop Market',
+      }));
+      orders = [...orders, ...exits];
+      return json(route, { status: 'ok', response: { type: 'order', data: { statuses: ['waitingForTrigger'] } } });
+    }
+    if (action.orders[0].r && action.orders[0].s === position) {
+      position = null;
+      orders = orders.filter((o) => !o.isTrigger);
+    }
+    return json(route, {
+      status: 'ok',
+      response: {
+        type: 'order',
+        data: { statuses: [{ filled: { totalSz: action.orders[0].s, avgPx: '2000', oid: 1 } }] },
+      },
+    });
+  });
+  await page.route('https://api.hyperliquid.xyz/info', (route) => {
+    const { type, dex, user } = route.request().postDataJSON();
+    if (type === 'extraAgents') return json(route, agent ? [{ address: agent, name: 'Vess' }] : []);
+    if (type === 'frontendOpenOrders') return json(route, dex ? [] : orders);
+    if (type === 'maxBuilderFee') return json(route, builderFee);
+    if (type !== 'clearinghouseState' || user !== address) return route.fallback();
+    return json(route, {
+      time: Date.now(),
+      marginSummary: { accountValue: '100' },
+      withdrawable: '100',
+      assetPositions:
+        dex || !position
+          ? []
+          : [
+              {
+                type: 'oneWay',
+                position: {
+                  coin: 'ETH',
+                  szi: position,
+                  entryPx: '1990',
+                  unrealizedPnl: '0.2',
+                  returnOnEquity: '0.1',
+                  liquidationPx: '1500',
+                  marginUsed: '2',
+                  leverage: { type: 'cross', value: 20 },
+                },
+              },
+            ],
+    });
+  });
+  const asked = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('asked') || '[]'));
+  await page.goto('/#perps');
+  await connect(page);
+  await page.getByRole('button', { name: 'Enable trading' }).click();
+  await expect(page.locator('#ppGo')).toHaveText('Buy / Long ETH');
+  expect((await asked()).filter((t) => /ApproveAgent/.test(t))).toHaveLength(1);
+  const signatures = (await asked()).length;
+
+  await page.locator('#ppSz').fill('50');
+  await page.locator('#ppGo').click();
+  await expect.poll(() => sent.filter((a) => a.type === 'order').length).toBe(1);
+  expect(sent.at(-1).orders[0]).toMatchObject({ a: 0, b: true, r: false, s: '0.025' });
+
+  // Take profit, stop loss and closing a part sit in the position's own row, and typing survives the price ticking.
+  await page.locator('#ppRows [data-ed]').click();
+  const edit = page.locator('#ppRows .manage');
+  await edit.locator('#ppTp').fill('1500');
+  await expect(edit).toContainText('has to be above');
+  await expect(edit.locator('.go')).toBeDisabled();
+  await edit.locator('#ppTp').fill('2400');
+  await edit.locator('#ppSl').fill('1800');
+  await expect(edit).toContainText('You make about $8.20');
+  await edit.locator('.go').click();
+  await expect.poll(() => sent.at(-1).grouping).toBe('positionTpsl');
+  expect(sent.at(-1).orders.map((o) => [o.b, o.r, o.s, o.p, o.t.trigger])).toEqual([
+    [false, true, '0.02', '2160', { isMarket: true, triggerPx: '2400', tpsl: 'tp' }],
+    [false, true, '0.02', '1620', { isMarket: true, triggerPx: '1800', tpsl: 'sl' }],
+  ]);
+  await expect(page.locator('#ppRows tr').first()).toContainText('Stop at $1,800');
+  await edit.locator('#ppTp').fill('');
+  await edit.locator('.go').click();
+  // The new stop goes in first, then both old orders leave.
+  await expect.poll(() => sent.at(-1).cancels?.length).toBe(2);
+  expect(sent.at(-2).orders).toHaveLength(1);
+  await edit.getByRole('button', { name: 'Close a part' }).click();
+  await edit.locator('input[type=range]').fill('50');
+  await edit.locator('.go').click();
+  await expect.poll(() => sent.at(-1).orders?.[0]).toMatchObject({ b: false, r: true, s: '0.01' });
+  const placed = () => sent.filter((a) => a.type === 'order').length;
+  const before = placed();
+
+  await page.reload();
+  await expect(page.locator('#connect')).toHaveAttribute('title', address);
+  await expect(page.locator('#ppGo')).toHaveText('Buy / Long ETH');
+  await page.locator('#ppRows [data-cp]').click();
+  await expect.poll(placed).toBe(before + 1);
+  expect(sent.at(-1).orders[0]).toMatchObject({ b: false, r: true, s: '0.02' });
+  // The result shows without a spinner, then leaves.
+  await expect(page.locator('#step')).toContainText('Closed');
+  await expect(page.locator('#step .spin')).toHaveCount(0);
+  await expect(page.locator('#ppRows tr')).toHaveCount(0);
+  await expect(page.locator('#step')).not.toHaveClass(/show/, { timeout: 6000 });
+  await page
+    .locator('#ppTabs')
+    .getByRole('button', { name: /Open orders/ })
+    .click();
+  await page.locator('#ppRows [data-co]').click();
+  await expect.poll(() => sent.at(-1)).toMatchObject({ type: 'cancel', cancels: [{ a: 0, o: 77 }] });
+  expect(await asked()).toHaveLength(signatures);
+
+  // The stored copy is encrypted, and disconnecting removes it.
+  const stored = () =>
+    page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const open = indexedDB.open('vess-keys', 1);
+          open.onsuccess = () => {
+            const all = open.result.transaction('keys').objectStore('keys').getAll();
+            all.onsuccess = () => {
+              open.result.close();
+              resolve(all.result.map((x) => ({ exportable: x.secret.extractable, keys: Object.keys(x).sort() })));
+            };
+          };
+        }),
+    );
+  expect(await stored()).toEqual([{ exportable: false, keys: ['address', 'box', 'exp', 'iv', 'secret'] }]);
+  await page.locator('#disconnect').click();
+  await expect.poll(stored).toEqual([]);
+});
+
+test('One Derive approval lasts across reloads: buy an option and sell it back without the wallet', async ({
+  page,
+}) => {
+  const contract = market.derive.find((r) => r.t === 'C');
+  const id = 'ETH-20270226-2200-C';
+  const row = {
+    ...contract,
+    id,
+    k: 2200,
+    bid: 95,
+    ask: 100,
+    bidSz: 50,
+    askSz: 50,
+    mark: 97,
+    iv: 0.6,
+    delta: 0.4,
+    idx: 2000,
+    x: { ...contract.x, step: 0.01, min: 0.1, takerFee: 0.0003, baseFee: 0.5 },
+  };
+  await injectWallets(page);
+  await page.addInitScript(() => {
+    window.borrowRpc = (method) => {
+      if (method === 'wallet_switchEthereumChain') return null;
+      if (!/sign/i.test(method)) return;
+      sessionStorage.setItem('signed', +(sessionStorage.getItem('signed') || 0) + 1);
+      return '0x' + '11'.repeat(32) + '22'.repeat(32) + '1b';
+    };
+  });
+  await page.route(/api\/options\?u=ETH/, (route) =>
+    route.fulfill({ json: { at: Date.now(), errors: {}, u: 'ETH', rows: [row] } }),
+  );
+  let held = 0,
+    key;
+  const orders = [];
+  const reply = (method, params) => {
+    if (/get_subaccounts$/.test(method)) return { subaccount_ids: [7] };
+    if (method === 'public/get_risk_universes')
+      return [{ risk_universe_id: 1, managers: [{ manager_id: row.x.mgr, margin_type: 'SM' }] }];
+    if (method === 'public/margin_watch')
+      return {
+        subaccount_id: 7,
+        margin_type: 'SM',
+        risk_universe_id: 1,
+        initial_margin: '1000',
+        collaterals: [{ asset_name: 'USDC', amount: '1000' }],
+        positions: held
+          ? [
+              {
+                instrument_type: 'option',
+                instrument_name: id,
+                amount: String(held),
+                average_price: '100',
+                mark_price: '97',
+              },
+            ]
+          : [],
+      };
+    if (method === 'private/get_subaccount') return { manager_id: row.x.mgr };
+    if (method === 'public/get_ticker') return { b: '95', a: '100', B: '50', A: '50', M: '97' };
+    if (method === 'private/set_session_key') return (key = params.public_session_key) && {};
+    if (method === 'private/order') {
+      orders.push(params);
+      held += (params.direction === 'buy' ? 1 : -1) * +params.amount;
+      return { order: { order_status: 'filled' }, trades: [{ trade_amount: params.amount }] };
+    }
+    return {};
+  };
+  await page.route(/\/api\/derive\//, (route) => {
+    const method = new URL(route.request().url()).pathname.split('/api/derive/')[1];
+    return route.fulfill({ json: { result: reply(method, route.request().postDataJSON()) } });
+  });
+  await page.routeWebSocket('wss://api.derive.xyz/v3/ws', (ws) =>
+    ws.onMessage((text) => {
+      const { id, method, params } = JSON.parse(text);
+      ws.send(JSON.stringify({ id, result: reply(method, params) }));
+    }),
+  );
+  const o = page.locator('#optionsPage');
+  await page.goto('/#options');
+  await connect(page);
+  await page.locator('#optAmt').fill('100');
+  await o.getByRole('button', { name: 'Set up Derive' }).click();
+  await expect(o.locator('.foot button').first()).toHaveText(/^Pay/);
+  const signed = await page.evaluate(() => sessionStorage.getItem('signed'));
+  await o.locator('#optGo').click();
+  await expect.poll(() => orders.length).toBe(1);
+  expect(orders[0]).toMatchObject({ direction: 'buy', signer: key, reduce_only: false, subaccount_id: 7 });
+
+  await page.reload();
+  await o.getByRole('button', { name: 'Manage' }).click();
+  await o.getByRole('button', { name: 'Sell back' }).click();
+  await expect.poll(() => orders.length).toBe(2);
+  expect(orders[1]).toMatchObject({ direction: 'sell', signer: key, reduce_only: true, amount: orders[0].amount });
+  await expect(o).toContainText('You have no open options on Derive');
+  expect(await page.evaluate(() => sessionStorage.getItem('signed'))).toBe(signed);
+});
+
+test('Trades in one PT batch are priced as a running total', async () => {
+  globalThis.window ??= globalThis;
+  const { runningPrices } = await import('../src/terminal/ptPrices.js');
+  // A market that pays 1% less for every 100 already sold into it.
+  const asked = [];
+  const ask = async (mk, from, to, amount, me, room) => {
+    asked.push([from, amount, room]);
+    return { out: (amount * (20000n - amount)) / 20000n };
+  };
+  const mk = { asset: { address: 'usdc' }, collateral: { address: 'pt' }, key: 'm' };
+  const price = runningPrices({ ask, keyOf: (m) => m.key, me: 'me', slip: 0.005 });
+  await price(mk, 'buy', 200n);
+  expect(asked).toEqual([['usdc', 200n, 0.005]]);
+  await price(mk, 'buy', 200n);
+  // 198 on its own, 194 after the first one: 2% less, plus the usual room.
+  expect(asked.at(-1)[1]).toBe(200n);
+  expect(asked.at(-1)[2]).toBeCloseTo(1 - (194 / 198) * 0.995 + 0.001, 4);
+  await expect(price(mk, 'buy', 4000n)).rejects.toThrow('too small');
+  // Selling keeps its own total.
+  await price(mk, 'sell', 200n);
+  expect(asked.at(-1)).toEqual(['pt', 200n, 0.005]);
+});
+
+test('The options chart shows prices, volatility, payoff and open interest', async ({ page }) => {
+  const now = Date.now();
+  const contract = market.derive.find((r) => r.t === 'C');
+  const exp = Math.floor(now / 1000) + 30 * 86400;
+  const rows = [1800, 1900, 2000, 2100, 2200, 2300].flatMap((k) =>
+    ['C', 'P'].map((t) => ({
+      ...contract,
+      id: `ETH-20270226-${k}-${t}`,
+      k,
+      t,
+      exp,
+      bid: 95,
+      ask: 100,
+      askSz: 50,
+      bidSz: 50,
+      mark: 97,
+      iv: 0.5 + Math.abs(k - 2000) / 4000,
+      delta: 0.4,
+      theta: -2,
+      oi: t === 'C' ? 10 : 5,
+      idx: 2000,
+      x: { ...contract.x, step: 0.01, min: 0.1, takerFee: 0.0003, baseFee: 0.5 },
+    })),
+  );
+  await page.route(/api\/options(\?|$)/, (route) =>
+    route.fulfill({ json: { at: now, errors: {}, u: 'ETH', rows, underlyings: [{ u: 'ETH', idx: 2000 }] } }),
+  );
+  const headers = { 'access-control-allow-origin': '*' };
+  await page.route('https://api.hyperliquid.xyz/info', (route) => {
+    const { type, req } = route.request().postDataJSON();
+    if (type !== 'candleSnapshot') return route.fallback();
+    const ms = { '1h': 36e5, '4h': 144e5, '1d': 864e5, '8h': 288e5 }[req.interval];
+    const json = Array.from({ length: 200 }, (_, i) => ({
+      t: Math.floor(now / ms) * ms - (199 - i) * ms,
+      o: '2000',
+      h: '2100',
+      l: '1900',
+      c: String(2000 + (i % 2) * 40),
+      v: '5',
+    }));
+    return route.fulfill({ json, headers });
+  });
+  const iv = Array.from({ length: 100 }, (_, i) => [now - (100 - i) * 432e5, 50, 50, 50, 40 + i / 10]);
+  await page.route('https://www.deribit.com/**', (route) =>
+    route.fulfill({ json: { result: { data: iv } }, headers }),
+  );
+  await page.goto('/#options');
+  const chart = page.locator('.graphs');
+  // A price for the last day can be dragged on the chart or moved with the keyboard.
+  const aim = chart.getByRole('slider');
+  await expect(aim).toBeVisible();
+  const before = +(await aim.getAttribute('aria-valuenow'));
+  await aim.press('ArrowUp');
+  await expect.poll(async () => +(await aim.getAttribute('aria-valuenow'))).toBeGreaterThan(before);
+  await chart.getByRole('button', { name: 'Volatility' }).click();
+  await expect(chart).toContainText(/priced for 5\d% a year/);
+  await expect(chart).toContainText('Volatility was lower on 100% of days in the past year.');
+  await chart.getByRole('button', { name: 'By strike' }).click();
+  await expect(chart).toContainText('Now $2,000');
+  await chart.getByRole('button', { name: 'Payoff' }).click();
+  await chart.locator('.plot-box').press('ArrowRight');
+  await expect(chart.locator('.tip')).toContainText('Today');
+  await chart.getByRole('button', { name: 'Open interest' }).click();
+  await expect(chart).toContainText('60 ETH in calls');
+  await page.goto('/#options/ladder');
+  await expect(page.locator('#chainPage .graphs')).toBeVisible();
+});
+
+test('Multiply always opens something new, and an open position is changed in its own row', async ({ page }) => {
+  await injectWallets(page);
+  const usdc = { ...token(1), address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', usd: 1 },
+    weth = { symbol: 'WETH', decimals: 18, address: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', usd: 2000 };
+  const at = (market, apy, n) => ({
+    protocol: 'Morpho',
+    chainId: 1,
+    chain: 'Ethereum',
+    market,
+    apy,
+    ltv: 0.86,
+    lt: 0.86,
+    colApy: 0,
+    liquidityUsd: 9e6,
+    asset: usdc,
+    collateral: weth,
+    tx: {
+      kind: 'morpho',
+      morpho: '0xBBBBBbbBBb9cC5e90e3b3Af64bdAF62C37EEFFCb',
+      marketParams: {
+        loanToken: usdc.address,
+        collateralToken: weth.address,
+        oracle: '0x' + n.repeat(20),
+        irm: '0x' + '66'.repeat(20),
+        lltv: '860000000000000000',
+      },
+    },
+  });
+  // The position is in the cheaper market, the one that would be suggested otherwise.
+  const rates = [at('mine', 0.03, '55'), at('other', 0.05, '77')];
+  await page.route('**/api/rates', (route) =>
+    route.fulfill({ json: { ...market.rates, ethUsd: 2000, rates, loans: rates } }),
+  );
+  await page.goto('/#leverage');
+  await expect(page.locator('#levRoute .line.best')).toContainText('3.00%');
+  const params = rates[0].tx.marketParams;
+  const key = keccak256(
+    AbiCoder.defaultAbiCoder().encode(
+      ['address', 'address', 'address', 'address', 'uint256'],
+      Object.values(params),
+    ),
+  ).slice(2);
+  await page.evaluate(
+    ({ position, state, key }) => {
+      window.borrowRpc = (method, [call] = []) => {
+        if (method !== 'eth_call') return;
+        if (call.data.startsWith(position.sig))
+          return call.data.includes(key) ? position.data : '0x' + '0'.repeat(192);
+        if (call.data.startsWith(state.sig)) return state.data;
+      };
+    },
+    {
+      key,
+      // 1 ETH locked, 1,000 USDC owed: twice the money
+      position: {
+        sig: selector('position(bytes32,address)'),
+        data: '0x' + word(0) + word(1000000000000000n) + word(10n ** 18n),
+      },
+      state: {
+        sig: selector('market(bytes32)'),
+        data: '0x' + word(0) + word(0) + word(1000000000000n) + word(1000000000000000000n) + word(0) + word(0),
+      },
+    },
+  );
+  await connect(page);
+  const mine = page.locator('#multiplied');
+  const row = mine.locator('button.line');
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText('$1,000');
+  await expect(row).toContainText('2×');
+  // The top is still about a new position, in the other market.
+  await expect(page.locator('#levPage')).toContainText('You deposit');
+  await expect(page.locator('#levRoute .line.best')).toContainText('5.00%');
+  await expect(page.locator('#levRoute')).toContainText('already open');
+
+  await row.click();
+  const manage = mine.locator('.manage');
+  await expect(manage.locator('.go')).toBeDisabled();
+  await manage.locator('input[type=range]').fill('3');
+  await expect(manage.locator('.go')).toHaveText('Change to 3×');
+  await expect(manage).toContainText('$1,000 to $2,0');
+  // Moving this slider leaves the one on top alone.
+  await expect(page.locator('#levL')).toHaveValue('2');
+  await manage.getByRole('button', { name: 'Close' }).first().click();
+  await expect(manage).toContainText('Pays back $1,000');
+  await expect(manage.locator('.go')).toBeEnabled();
+});
+
+test('Chart prices can be dragged and scaled by hand, and fit again with one click', async ({ page }) => {
+  const now = Date.now();
+  await page.route('https://api.hyperliquid.xyz/info', (route) => {
+    const { type, req } = route.request().postDataJSON();
+    if (type !== 'candleSnapshot') return route.fallback();
+    const json = Array.from({ length: 300 }, (_, i) => ({
+      t: Math.floor(now / 9e5) * 9e5 - (299 - i) * 9e5,
+      o: '2000',
+      h: '2030',
+      l: '1970',
+      c: String(2000 + (i % 2) * 20),
+      v: '5',
+      s: 'ETH',
+      i: req.interval,
+    }));
+    return route.fulfill({ json, headers: { 'access-control-allow-origin': '*' } });
+  });
+  await page.goto('/#perps');
+  const chart = page.locator('#ppTv'),
+    auto = chart.locator('.chart-auto');
+  await expect(page.locator('#ppOhlc')).toContainText('2,0');
+  await expect(auto).toBeHidden();
+  const box = await chart.boundingBox();
+  // Up and down on the chart itself.
+  await page.mouse.move(box.x + 200, box.y + 120);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 200, box.y + 180, { steps: 4 });
+  await page.mouse.up();
+  await expect(auto).toBeVisible();
+  await auto.click();
+  await expect(auto).toBeHidden();
+  // The price axis, by dragging and with the wheel.
+  await page.mouse.move(box.x + box.width - 25, box.y + 120);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 25, box.y + 220, { steps: 4 });
+  await page.mouse.up();
+  await expect(auto).toBeVisible();
+  await page.mouse.dblclick(box.x + box.width - 25, box.y + 120);
+  await expect(auto).toBeHidden();
+  await page.mouse.wheel(0, 200);
+  await expect(auto).toBeVisible();
+  // Another candle size starts fitted.
+  await page.locator('#ppTf').getByRole('button', { name: '4h', exact: true }).click();
+  await expect(auto).toBeHidden();
+});
+
+test('Fixed yield: a PT is priced to its date, bought with any dollar, and an unknown market is refused', async ({
+  page,
+}) => {
+  const ends = new Date(Date.now() + 100 * 864e5).toISOString();
+  const pt = (n, name, apy, more = {}) => ({
+    side: 'fixed-pt',
+    chainId: 1,
+    chain: 'Ethereum',
+    name,
+    pendleMarket: '0x' + n.repeat(20),
+    expiry: ends,
+    expired: false,
+    apy,
+    unit: 'USD',
+    liquidityUsd: 5e6,
+    pt: { symbol: `PT-${name}-4APR2027`, address: '0x' + n.repeat(20), decimals: 18, usd: 0.98 },
+    inputs: [
+      { symbol: 'USDC', address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', decimals: 6, usd: 1 },
+      { symbol: 'USDT', address: '0xdac17f958d2ee523a2206206994597c13d831ec7', decimals: 6, usd: 1 },
+    ],
+    ...more,
+  });
+  await page.route('**/api/rates', (route) =>
+    route.fulfill({
+      json: {
+        ...market.rates,
+        pts: [pt('a1', 'thin', 0.3, { liquidityUsd: 2e4 }), pt('b2', 'siUSD', 0.08), pt('c3', 'reUSD', 0.06)],
+      },
+    }),
+  );
+  await page.route('https://api.routescan.io/**', (route) =>
+    route.fulfill({
+      headers: { 'access-control-allow-origin': '*' },
+      json: {
+        items: [
+          {
+            chainId: '1',
+            tokenAddress: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',
+            tokenSymbol: 'USDC',
+            tokenDecimals: 6,
+            tokenQuantity: '5000000000',
+            tokenPrice: '1',
+          },
+        ],
+      },
+    }),
+  );
+  await injectWallets(page);
+  await page.addInitScript(() => {
+    window.borrowRpc = (method, [call] = []) => {
+      if (method === 'wallet_switchEthereumChain') return null;
+      if (/send|sign/i.test(method)) window.asked = method;
+      // Plenty of USDC. The market contract answers nothing Pendle would.
+      if (method !== 'eth_call') return;
+      const balance = call.data.startsWith('0x70a08231');
+      return '0x' + (balance ? (10n ** 10n).toString(16) : '').padStart(balance ? 64 : 640, '0');
+    };
+  });
+  await page.goto('/#lend');
+  await connect(page);
+  await expect(page.locator('#lendPage')).toContainText('You have 5,000 USDC');
+  await page.locator('#lendAmt').fill('1000');
+  const route = page.locator('#lendRoute');
+  await page.locator('#lendPage .terms button').nth(2).click();
+  await expect(route.locator('.line.best')).toContainText('PT-siUSD');
+  await expect(route).not.toContainText('PT-thin');
+  await expect(page.locator('#lendPage')).toContainText(/\$2\d.*by /);
+  await route.getByRole('button', { name: /Choose PT-reUSD/ }).click();
+  await expect(route.locator('.line.best')).toContainText('6.00%');
+  await page.evaluate(() => {
+    window.said = [];
+    const step = document.getElementById('step');
+    new MutationObserver(() => window.said.push(step.textContent)).observe(step, {
+      childList: true,
+      subtree: true,
+    });
+  });
+  await expect(page.locator('#lendGo')).toHaveText('Deposit 1,000 USDC');
+  await page.locator('#lendGo').click();
+  await expect.poll(() => page.evaluate(() => window.said.join())).toContain('could not be verified');
+  expect(await page.evaluate(() => window.asked)).toBeUndefined();
+  await page.locator('#lendPage .terms button').first().click();
+  await expect(page.locator('#lendPage')).toContainText('a year');
+});
+
+test('A loan moves in steps that both lenders accept, and ends with the same debt', async () => {
+  const from = { ltv: 0.8, col: 2000, debt: 1 },
+    to = { ltv: 0.86, col: 2000, debt: 1 };
+  const plan = await planMove({ col: 1, debt: 1000, from, to, sameCol: true, sameDebt: true });
+  let col = 1,
+    debt = 1000,
+    there = 0,
+    owed = 0;
+  for (const x of plan.steps) {
+    col -= x.withdraw;
+    expect(debt).toBeLessThanOrEqual(col * 2000 * 0.8 + 1e-6); // the old lender lets go of it
+    there += x.supply;
+    owed += x.borrow || 0;
+    expect(owed).toBeLessThanOrEqual(there * 2000 * 0.86); // the new one lends that much
+    debt = x.done ? 0 : debt - (x.repay || 0);
+  }
+  expect([col, debt, +there.toFixed(9)]).toEqual([0, 0, 1]);
+  expect(owed).toBeLessThan(1002);
+
+  // Other collateral and another token, bought along the way.
+  const swapped = await planMove(
+    { col: 1, debt: 1000, from, to: { ltv: 0.7, col: 50000, debt: 1.1 }, sameCol: false, sameDebt: false },
+    async (side, x) => ({ out: (side === 'col' ? (x * 2000) / 50000 : x * 1.1) * 0.996 }),
+  );
+  expect(swapped.col).toBeCloseTo(0.04, 3);
+  expect(swapped.debt * 1.1).toBeGreaterThan(1000);
+  expect(swapped.debt * 1.1).toBeLessThan(1007); // what the swaps cost
+
+  // In one account only the token owed changes. The collateral stays where it is.
+  const account = { ltv: 0.8, col: 2000, debt: 1 };
+  const switched = await planMove(
+    { col: 1, debt: 1000, from: account, to: account, sameCol: true, sameDebt: false, sameAccount: true },
+    async (_, x) => ({ out: x * 0.999 }),
+  );
+  expect(switched.steps.every((x) => !x.withdraw)).toBe(true);
+  expect(switched.steps.at(-1).done).toBe(true);
+  await expect(planMove({ col: 1, debt: 1590, from, to, sameCol: true, sameDebt: true })).rejects.toThrow(
+    'too close',
+  );
+});
+
+test('A loop of two assets with the same price is planned in the loan token', async () => {
+  // 10 wstETH worth 12.5 ETH, borrowing ETH up to 4x.
+  const P = 1.25,
+    swap = async (side, x) => (side === 'buy' ? x / P : x * P) * 0.999;
+  const up = await planLegs({ col: 10, debt: 0, P, ltv: 0.93, target: targetDebt(10, 0, P, 4), dust: 1e-5 }, swap);
+  expect(up.debt).toBeCloseTo(37.5, 2);
+  const down = await planLegs({ ...up, P, ltv: 0.93, target: 0, close: true, dust: 1e-5, slip: 0.003 }, swap);
+  expect(down.legs.at(-1).repay).toBe('all');
+  expect(down.col).toBeCloseTo(10, 0);
+});
+
+test('A limit order signs exactly what is on screen, and a changed one is refused', async ({ page }) => {
+  await injectWallets(page);
+  const book = '0xcab2FA2eeab7065B45CBcF6E3936dDE2506b4f6C',
+    sent = [];
+  const weth = (id) => ({ ...token(id), symbol: 'WETH', name: 'Wrapped Ether', decimals: 18, priceUSD: '2000' });
+  await page.route('https://li.quest/v1/tokens**', (route) => {
+    const id = Number(new URL(route.request().url()).searchParams.get('chains'));
+    const list = [token(id), eth(id), { ...weth(id), address: '0x82af49447d8a07e3bd95bd0d56f35241523fbab1' }];
+    return route.fulfill({ json: { tokens: { [id]: list } } });
+  });
+  let orders = [],
+    twist = {};
+  await page.route('https://limit-order.kyberswap.com/**', (route) => {
+    const url = new URL(route.request().url()),
+      body = route.request().postDataJSON();
+    const ok = (data) =>
+      route.fulfill({ json: { code: 0, data }, headers: { 'access-control-allow-origin': '*' } });
+    if (route.request().method() === 'OPTIONS')
+      return route.fulfill({
+        status: 204,
+        headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' },
+      });
+    if (url.pathname.endsWith('active-making-amount')) return ok({ activeMakingAmount: '5000000' });
+    if (url.pathname.endsWith('/orders') && !body)
+      return ok({ orders: url.searchParams.get('chainId') === '42161' ? orders : [] });
+    const names =
+      'salt:uint256 makerAsset:address takerAsset:address maker:address receiver:address allowedSender:address makingAmount:uint256 takingAmount:uint256 feeConfig:uint256 makerAssetData:bytes takerAssetData:bytes getMakerAmount:bytes getTakerAmount:bytes predicate:bytes interaction:bytes';
+    const list = (text) => text.split(' ').map((x) => ({ name: x.split(':')[0], type: x.split(':')[1] }));
+    if (url.pathname.endsWith('orders/sign-message')) {
+      const amounts = AbiCoder.defaultAbiCoder()
+        .encode(['uint256', 'uint256'], [body.makingAmount, body.takingAmount])
+        .slice(2);
+      const pays = '0x37334Cd06DFEcd2e9b3937a6dA17853d637A5b94';
+      return ok({
+        primaryType: 'Order',
+        types: { Order: list(names) },
+        domain: { name: 'Kyber DSLO Protocol', version: '1', chainId: 42161, verifyingContract: book },
+        message: {
+          ...body,
+          salt: '7',
+          receiver: pays,
+          allowedSender: ZeroAddress,
+          feeConfig: String((100n << 160n) + 5n),
+          makerAssetData: '0x',
+          takerAssetData: '0x',
+          getMakerAmount: '0xf4a215c3' + amounts,
+          getTakerAmount: '0x296637bf' + amounts,
+          predicate: '0x12',
+          interaction: pays + body.maker.slice(2),
+          ...twist,
+        },
+      });
+    }
+    if (url.pathname.endsWith('cancel-sign'))
+      return ok({
+        primaryType: 'CancelOrder',
+        types: { CancelOrder: list('chainId:string maker:address orderIds:uint64[]') },
+        domain: { name: 'Kyber Limit Order Protocol', version: '1', chainId: '42161' },
+        message: body,
+      });
+    sent.push([url.pathname.split('/').at(-1), body]);
+    if (url.pathname.endsWith('/cancel')) orders = [];
+    else
+      orders = [
+        {
+          id: 9,
+          chainId: '42161',
+          makerAssetSymbol: 'USDC',
+          takerAssetSymbol: 'WETH',
+          makerAssetDecimals: 6,
+          takerAssetDecimals: 18,
+          makingAmount: body.makingAmount,
+          takingAmount: body.takingAmount,
+          filledMakingAmount: '250000000',
+          status: 'partially_filled',
+          nativeOutput: true,
+          createdAt: 1,
+          expiredAt: body.expiredAt,
+        },
+      ];
+    return ok({ id: 9 });
+  });
+  const big = '0x' + (10n ** 12n).toString(16).padStart(64, '0');
+  await page.addInitScript((big) => {
+    window.signed = [];
+    let chain = '0xa4b1';
+    window.borrowRpc = (method, params) => {
+      if (method === 'eth_chainId') return chain;
+      if (method === 'wallet_switchEthereumChain') return ((chain = params[0].chainId), null);
+      if (method === 'eth_call') return big;
+      if (method === 'eth_signTypedData_v4') return (window.signed.push(params[1]), '0x' + '11'.repeat(65));
+    };
+  }, big);
+  await page.goto('/#swap');
+  await expect(page.locator('#swRoute')).toContainText('Best route');
+  await page.getByRole('button', { name: 'Limit order' }).click();
+  await connect(page);
+  const price = page.locator('#swLimit'),
+    box = page.locator('#swLimitBox');
+  await expect(box).toContainText('Buy when 1 ETH costs');
+  await expect(page.locator('#swToTok')).toContainText('Arbitrum');
+  await box.getByRole('button', { name: '−10%' }).click();
+  await expect(price).toHaveValue('1800');
+  await price.fill('1600');
+  await expect(page.locator('#swOut')).toHaveText('0.6250');
+  await expect(box).toContainText('20% better than now');
+  // Someone else as the receiver, or a smaller amount, never reaches the wallet.
+  for (const change of [{ receiver: '0x' + '99'.repeat(20) }, { takingAmount: '1' }, { interaction: '0x' }]) {
+    twist = change;
+    await page.locator('#swGo').click();
+    await expect(page.locator('#step')).toContainText('No transaction sent');
+    await expect(page.locator('#swGo')).toBeEnabled();
+  }
+  expect(await page.evaluate(() => window.signed.length)).toBe(0);
+  twist = {};
+  await page.locator('#swGo').click();
+  await expect.poll(() => sent.length).toBe(1);
+  expect(sent[0][1]).toMatchObject({
+    chainId: '42161',
+    makingAmount: '1000000000',
+    takingAmount: '625000000000000000',
+    nativeOutput: true,
+    salt: '7',
+  });
+  const row = page.locator('.sw-orders li');
+  await expect(row).toContainText('1,000 USDC to 0.625 ETH');
+  await expect(row).toContainText('25% filled');
+  await row.getByRole('button', { name: 'Cancel' }).click();
+  await expect.poll(() => sent.at(-1)[0]).toBe('cancel');
+  expect(sent.at(-1)[1].orderIds).toEqual([9]);
+  await expect(row).toHaveCount(0);
+});
+
+test('Credit asks for the end date, says what is missing, and multiplies from any asset in the wallet', async ({
+  page,
+}) => {
+  const day = (n) => Math.floor(Date.now() / 1000) + 86400 * n,
+    weth = { symbol: 'WETH', address: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', decimals: 18, lltv: 0.86 };
+  const offer = (n, borrowRate, maturesAt) => ({
+    ...market.rates.fixed[0],
+    maturityId: '0x' + n.repeat(32),
+    maturesAt,
+    collaterals: [weth],
+    borrowRate,
+    borrowLiq: 5e6,
+    lendRate: null,
+    lendLiq: 0,
+  });
+  await page.route('**/api/rates', (route) =>
+    route.fulfill({
+      json: {
+        ...market.rates,
+        fixed: [offer('a1', 0.0405, day(35)), offer('b2', 0.0481, day(64)), offer('c3', 0.01, day(1))],
+      },
+    }),
+  );
+  await page.route('https://api.routescan.io/**', (route) =>
+    route.fulfill({
+      headers: { 'access-control-allow-origin': '*' },
+      json: {
+        items: [
+          {
+            chainId: '42161',
+            tokenAddress: zero,
+            tokenDecimals: 18,
+            tokenSymbol: 'ETH',
+            tokenQuantity: '1500000000000000000',
+            tokenPrice: '2000',
+          },
+        ],
+      },
+    }),
+  );
+  await injectWallets(page);
+  await page.goto('/#borrow');
+  await connect(page);
+  const terms = page.locator('#borrow .terms button');
+  // Any time and two dates. An offer that ends tomorrow is left out.
+  await expect(terms).toHaveCount(3);
+  await terms.nth(1).click();
+  await expect(page.locator('#borrowRoute .line.best')).toContainText('Morpho Midnight');
+  await expect(page.locator('#borrowRoute .line.best')).toContainText('4.05%');
+  await expect(page.locator('#borrow')).toContainText(/You pay back [\d,.]+ USDC by /);
+  await expect(page.locator('#borrow .need')).toContainText(/You need [\d.]+ ETH on Ethereum/);
+  await expect(page.locator('#borrow .need')).toContainText('1.5 ETH on Arbitrum');
+  await expect(page.locator('#borrowGo')).toHaveText('Bridge ETH');
+  await terms.first().click();
+  await expect(page.locator('#borrow')).toContainText('APY, about');
+  // The dialog opens on what the wallet has, with enough of it.
+  await page.locator('#borrow .need-go').click();
+  await expect(page.locator('#fundDialog')).toBeVisible();
+  await expect(page.locator('#fundChain')).toHaveText('Arbitrum');
+  await expect.poll(async () => +(await page.locator('#fundAmt').inputValue())).toBeGreaterThan(0);
+  await page.locator('#fundClose').click();
+  await page.locator('#creditNav [href="#pt"]').click();
+  await expect(page.locator('#levDepAsset')).toContainText('ETH');
+  // It opens on what the wallet holds, also when that is on another network.
+  await expect(page.locator('#levDep')).toHaveValue('1.5');
+  await expect(page.locator('#levPage .need')).toContainText('1.5 ETH on Arbitrum');
+  await page.locator('#levRoute').getByRole('button', { name: 'Every asset' }).click();
+  await expect(page.locator('#levRoute h2')).toHaveText('Everything you can multiply');
+  // A market for another asset turns the deposit into the same worth of it.
+  await markets(page, '#levRoute').filter({ hasText: 'PT-' }).first().click();
+  await expect(page.locator('#ptPage .need')).toBeVisible();
+  expect(+(await page.locator('#ptDep').inputValue())).toBeGreaterThan(1000);
+});
+
+test('Light mode is one click away, stays after a reload and redraws the charts', async ({ page }) => {
+  await page.goto('/#perps');
+  await expect(page.locator('#ppTv canvas').first()).toBeAttached();
+  const ground = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  expect(await ground()).toBe('rgb(19, 25, 22)');
+  await page.locator('.side .theme').click();
+  expect(await ground()).toBe('rgb(245, 247, 243)');
+  await expect(page.locator('#ppTv canvas').first()).toBeAttached();
+  await page.reload();
+  expect(await ground()).toBe('rgb(245, 247, 243)');
+  await page.locator('.side .theme').click();
+  expect(await ground()).toBe('rgb(19, 25, 22)');
+});
+
+test('Every lender is listed when its contracts are known, and an unknown one is left out', async ({ page }) => {
+  const usdc = { ...token(1), address: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', usd: 1 },
+    weth = { symbol: 'WETH', address: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', decimals: 18, usd: 2000 };
+  const row = (protocol, tx, apy, more) => ({
+    protocol,
+    chainId: 1,
+    chain: 'Ethereum',
+    market: protocol,
+    apy,
+    ltv: 0.8,
+    lt: 0.85,
+    colApy: 0,
+    liquidityUsd: 1e7,
+    asset: usdc,
+    collateral: weth,
+    tx,
+    ...more,
+  });
+  const bsc = { chainId: 56, chain: 'BSC' };
+  const loans = [
+    row(
+      'Aave v4',
+      { kind: 'aave4', spoke: '0x435272ceff93a1e657e8abfdf0a13e95900a3a56', reserve: 1, back: 0 },
+      0.01,
+      {
+        chainId: 43114,
+        chain: 'Avalanche',
+      },
+    ),
+    row('Curve', { kind: 'curve', vault: '0xa920de414ea4ab66b97da1bfe9e6eca7d4219635' }, 0.02),
+    row(
+      'Liquity',
+      {
+        kind: 'liquity',
+        vault: '0x372abd1810eaf23cb9d941bbe7596dfb2c46bc65',
+        manager: '0x7bcb64b2c9206a5b699ed43363f6f98d4776cf5a',
+        rate: '19000000000000000',
+      },
+      0.019,
+      { min: 2000 },
+    ),
+    row(
+      'Venus',
+      {
+        kind: 'venus',
+        pool: '0xfD36E2c2a6789Db23113685031d7F16329158384',
+        vault: '0xfD5840Cd36d94D7229439859C0112a4185BC0255',
+        back: '0xf508fCD89b8bd15579dc79A6827cB4686A3592c8',
+      },
+      0.03,
+      bsc,
+    ),
+    row(
+      'Euler',
+      {
+        kind: 'euler',
+        vault: '0xe0a80d35bb6618cba260120b279d357978c42bce',
+        back: '0xd8b27cf359b7d15710a5be299af6e7bf904984c2',
+      },
+      0.035,
+    ),
+    row('Unknown', { kind: 'curve', vault: '0x' + '9'.repeat(40) }, 0.001),
+  ];
+  await page.route('**/api/rates', (route) => route.fulfill({ json: { ...market.rates, loans } }));
+  await page.goto('/#borrow');
+  const list = page.locator('#borrowRoute');
+  await expect(list.locator('button.line')).toHaveCount(5);
+  for (const name of ['Aave v4', 'Curve', 'Liquity', 'Venus', 'Euler']) await expect(list).toContainText(name);
+  await expect(list).not.toContainText('Unknown');
+  // Liquity starts at 2,000.
+  await page.locator('#amount').fill('100');
+  await list.getByRole('button', { name: /Choose Liquity/ }).click();
+  await expect(page.locator('#borrow')).toContainText('Liquity lends 2,000 USDC or more.');
+  await expect(page.locator('#borrowGo')).toBeDisabled();
 });

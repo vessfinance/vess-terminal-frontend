@@ -1,36 +1,40 @@
 import { features, $ } from './shared.js';
-import { clearTradingKeys, renderKeyControls, migrateKeys, tradingKeys, revokeKey } from './sessions.js';
-import { homeDirty, renderHome } from './home.js';
+import { creditActions } from './creditActions.js';
+import { limitActions } from './limit.js';
+import {
+  clearTradingKeys,
+  forgetTradingKeys,
+  restoreKeys,
+  renderKeyControls,
+  migrateKeys,
+  tradingKeys,
+  revokeKey,
+} from './sessions.js';
+import { homeActions, homeDirty, renderHome } from './home.js';
 import { loadPT, renderPT } from './pt.js';
-import { renderFixed } from './fixed.js';
 import { renderLend, renderDeposits } from './lend.js';
 import { renderPerps } from './perps.js';
 import { renderSwap, resetSwapWallet } from './swap.js';
-import { renderOptions, walletNetworkChanged } from './options.js';
+import { optionActions, renderOptions, walletNetworkChanged } from './options.js';
 import { restoreFunding } from './funding.js';
 import { restoreWithdrawal } from './withdraw.js';
 import { connect, Wallets, disconnect } from './wallet.js';
-import {
-  useSuggested,
-  switchChain,
-  loadPositions,
-  log,
-  render,
-  renderPositions,
-  load,
-  activateView,
-} from './app.js';
+import { switchChain, loadPositions, log, render, renderPositions, load, activateView } from './app.js';
 import { userError } from './runtime.js';
+import { terminalState } from './state.js';
 
 Object.assign(features, {
   clearTradingKeys,
+  forgetTradingKeys,
+  restoreKeys,
   renderKeyControls,
   homeDirty,
   renderHome,
   loadPT,
+  renderPositions,
   renderPT,
-  renderFixed,
   renderLend,
+  renderBorrow: render,
   renderPerps,
   renderSwap,
   renderOptions,
@@ -44,7 +48,6 @@ document.addEventListener('click', (event) => {
   const button = event.target.closest('[data-action]');
   if (!button) return;
   if (button.dataset.action === 'connect') connect();
-  if (button.dataset.action === 'suggest') useSuggested();
   if (button.dataset.action === 'switch')
     switchChain(Number(button.dataset.chain))
       .then(() => loadPositions())
@@ -67,35 +70,30 @@ setInterval(() => {
     }
   }
 }, 60000);
-$('revokeHL').onclick = () => revokeKey('hl');
-$('revokeDerive').onclick = () => revokeKey('derive');
 
-['asset', 'amount', 'chain'].forEach((id) => ($(id).oninput = render));
+$('amount').oninput = () => {
+  terminalState.debtAuto = false;
+  render();
+};
+$('collateral').oninput = () => {
+  terminalState.lockTouched = true;
+  render();
+};
 // poll only while the tab is visible; the CDN copy changes at most once a minute
 renderPositions();
 features.initialRates = load();
 document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && load());
 
 void Wallets.resume();
-const homeTabs = $('hTabs');
-homeTabs.addEventListener('keydown', (event) => {
-  const items = [...homeTabs.querySelectorAll('button')];
-  const i = items.indexOf(event.target);
-  const to = {
-    ArrowRight: i + 1,
-    ArrowDown: i + 1,
-    ArrowLeft: i - 1,
-    ArrowUp: i - 1,
-    Home: 0,
-    End: items.length - 1,
-  }[event.key];
-  if (i < 0 || to === undefined) return;
-  event.preventDefault();
-  const next = items[(to + items.length) % items.length];
-  next.focus();
-  next.click();
-});
-
-const terminal = { activateView, connect, disconnect, refreshBorrowQuote: render };
+const terminal = {
+  activateView,
+  connect,
+  disconnect,
+  credit: creditActions,
+  limit: limitActions,
+  home: homeActions,
+  revokeKey,
+  options: optionActions,
+};
 
 export { terminal };

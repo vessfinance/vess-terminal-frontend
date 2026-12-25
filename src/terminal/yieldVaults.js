@@ -3,7 +3,8 @@ import { terminalState } from './state.js';
 import { signer, walletProvider } from './wallet.js';
 import { checkWallet, prepareBatch, flushBatch } from './transactions.js';
 import { sendTx, switchChain } from './app.js';
-import { withRpc, reviewAction } from './runtime.js';
+import { withRpc } from './runtime.js';
+import { Funding, openFunding } from './funding.js';
 
 // Transaction destinations never come from the market feed.
 const lagoon = {
@@ -191,26 +192,9 @@ export async function vaultAction(row, owner, action, text, signal) {
       fn = 'decreaseRedeemRequest';
       args = [owner, owner, amount];
     } else throw Error('Unsupported vault operation.');
-    const usd = deposit || action === 'claimAssets' || action === 'pendingDeposit';
-    const value = formatUnits(amount, usd ? 6 : cfg.decimals) + ' ' + (usd ? 'USDC' : cfg.symbol);
     const approval = deposit && amount > b.allowance;
     if (approval) await prepareBatch(plan);
-    const details = [
-      row.name + ' · ' + row.chain + ' · ' + value,
-      'Wallet ' + owner,
-      'Vault ' + cfg.address,
-      plan.atomic
-        ? 'Approve exactly ' + value + ' and deposit in one transaction.'
-        : approval
-          ? 'Approve exactly ' +
-            value +
-            ' for this vault, then confirm the deposit. An approval can remain if the deposit fails.'
-          : '',
-      (deposit || withdraw) && !instant ? 'The curator sets the final price at settlement. Claim afterwards.' : '',
-      deposit ? 'Funding can turn negative. Leveraged positions can lose principal.' : '',
-    ].filter(Boolean);
     signal.throwIfAborted();
-    if (!(await reviewAction(label, details.join('\n'), label))) return;
     const send = async (name, contract, method, params) => {
       signal.throwIfAborted();
       await checkWallet(plan);
@@ -234,3 +218,8 @@ export async function vaultAction(row, owner, action, text, signal) {
     terminalState.busy = false;
   }
 }
+// Brings USDC to the network the vault takes deposits on.
+export const fundVault = (row) =>
+  openFunding(
+    Funding.wallet('USDC for ' + row.name, config(row).id, config(row).id === 1 ? Funding.mainnet : Funding.arb),
+  );

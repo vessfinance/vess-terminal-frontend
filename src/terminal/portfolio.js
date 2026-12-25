@@ -6,6 +6,7 @@ import { fmtAmt, isNative, trustedLogo } from './swap.js';
 import { HL } from './hl.js';
 import { gmxPositions, gnsPositions } from './venues.js';
 import { usdOf } from './home.js';
+import { targetOf } from './lenders.js';
 
 // Read-only portfolio sources. Keep exchange equity separate from wallet tokens and credit positions.
 const Portfolio = (() => {
@@ -125,7 +126,8 @@ const Portfolio = (() => {
         const details = tokens.map((t) => fmtAmt(t.amt) + ' ' + t.symbol);
         if (sub.positions.length)
           details.push(sub.positions.length + ' open position' + (sub.positions.length === 1 ? '' : 's'));
-        if (usd || details.length) add({ name: 'Derive · #' + id, detail: details.join(' · '), usd, tokens });
+        if (usd || details.length)
+          add({ name: 'Derive · #' + id, detail: details.join(' · '), usd, tokens, positions: sub.positions });
       } catch {
         warn('Derive #' + id);
       }
@@ -146,9 +148,44 @@ const Portfolio = (() => {
     } catch {
       warn('Hyperliquid vaults');
     }
+    const unified = typeof mode.value === 'string' && /unified|portfolio/i.test(mode.value);
+    const open = (state) =>
+      (state.assetPositions || []).map(({ position: p }) => ({
+        id: p.coin,
+        name: p.coin.split(':').pop(),
+        size: +p.szi,
+        leverage: +p.leverage?.value || null,
+        margin: +p.marginUsed || 0,
+        pnl: Number.isFinite(+p.unrealizedPnl) ? +p.unrealizedPnl : null,
+      }));
+    const dexList = async () => {
+      const dexes = new Set(['']);
+      try {
+        const { rows, errors } = await markets;
+        if (errors?.hl) warn('Hyperliquid HIP-3');
+        for (const r of rows) if (r.v === 'hl' && r.dex) dexes.add(r.dex);
+      } catch {
+        warn('Hyperliquid HIP-3');
+      }
+      return [...dexes];
+    };
+    const stateOf = (dex) => timeout(HL.info({ type: 'clearinghouseState', user, ...(dex ? { dex } : {}) }));
+    async function positionsOf() {
+      const found = [];
+      await parallel(await dexList(), 3, async (dex) => {
+        try {
+          found.push(...open(await stateOf(dex)));
+        } catch {
+          warn('Hyperliquid perps');
+        }
+      });
+      return found;
+    }
     const spotRead = (async () => {
       try {
         const balances = spot.value.balances.filter((t) => number(t.total));
+        // Unified accounts keep all margin in spot. Show each position with its margin and the rest as free.
+        const perps = unified ? await positionsOf() : [];
         const prices = new Map([[0, 1]]);
         if (balances.some((t) => t.token !== 0)) {
           try {
@@ -169,6 +206,7 @@ const Portfolio = (() => {
             symbol: b.coin,
             amt: +b.total,
             usd: price ? price * +b.total : null,
+            ...(b.token === 0 && perps.length ? { perps, unified: true } : {}),
           });
         }
       } catch {
@@ -178,20 +216,18 @@ const Portfolio = (() => {
     const perpsRead = (async () => {
       // Unified and portfolio margin already hold collateral in spot, shared across all DEXs.
       if (typeof mode.value !== 'string') return warn('Hyperliquid account mode');
-      if (/unified|portfolio/i.test(mode.value)) return;
-      const dexes = new Set(['']);
-      try {
-        const { rows, errors } = await markets;
-        if (errors?.hl) warn('Hyperliquid HIP-3');
-        for (const r of rows) if (r.v === 'hl' && r.dex) dexes.add(r.dex);
-      } catch {
-        warn('Hyperliquid HIP-3');
-      }
-      await parallel([...dexes], 3, async (dex) => {
+      if (unified) return;
+      await parallel(await dexList(), 3, async (dex) => {
         try {
-          const state = await timeout(HL.info({ type: 'clearinghouseState', user, ...(dex ? { dex } : {}) }));
+          const state = await stateOf(dex);
           const usd = number(state.marginSummary.accountValue);
-          if (usd) add({ name: 'Hyperliquid', detail: (dex ? dex + ' · ' : '') + 'Perps equity', usd });
+          if (usd)
+            add({
+              name: 'Hyperliquid',
+              detail: (dex ? dex + ' · ' : '') + 'Perps equity',
+              usd,
+              perps: open(state),
+            });
         } catch {
           warn('Hyperliquid perps');
         }
@@ -223,6 +259,7 @@ const Portfolio = (() => {
               market,
               detail: market + ' · ' + fmtAmt(collateral.amt) + ' ' + collateral.symbol + ' · est. before fees',
               usd: collateral.usd + number(p.pnl),
+              pnl: number(p.pnl),
               tokens: [collateral],
             });
           }
@@ -389,7 +426,7 @@ const Portfolio = (() => {
     const native = catalog.find((t) => isNative(t));
     const symbol = native?.symbol || gas[id] || 'ETH';
     for (const t of catalog) if (!isNative(t)) byAddress.set(t.address.toLowerCase(), t);
-    for (const r of [...data.rates, ...(data.lend || []), ...(data.pt || [])]) {
+    for (const r of [...(data.loans || data.rates), ...(data.lend || []), ...(data.pt || [])]) {
       if (r.chainId !== id) continue;
       for (const t of [r.asset, r.collateral]) {
         if (!t || isNative(t)) continue;
@@ -515,16 +552,12 @@ const Portfolio = (() => {
       );
       // Scans can outlive a rates refresh. Match the original pool/vault against the current feed.
       const current = group.find(
-        (r) =>
-          r.protocol === x.r.protocol &&
-          r.market === x.r.market &&
-          r.tx.pool === x.r.tx.pool &&
-          r.tx.vault === x.r.tx.vault,
+        (r) => r.protocol === x.r.protocol && r.market === x.r.market && targetOf(r.tx) === targetOf(x.r.tx),
       );
       if (!(current?.liquidityUsd > 0) || !Number.isFinite(current.apy)) continue;
       let best;
       for (const r of group) {
-        if (r.protocol === current.protocol || !Number.isFinite(r.apy)) continue;
+        if (r.protocol === current.protocol || r.full || !Number.isFinite(r.apy)) continue;
         if (
           !(
             r.liquidityUsd >= Math.max(amount, current.liquidityUsd / 2) &&

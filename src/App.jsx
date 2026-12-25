@@ -1,5 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import Sidebar from './components/Sidebar.jsx';
+import Guard from './components/Guard.jsx';
 import Topbar from './components/Topbar.jsx';
 import Notices from './components/Notices.jsx';
 import ReviewDialog from './components/ReviewDialog.jsx';
@@ -7,16 +8,13 @@ import WalletDialog from './components/WalletDialog.jsx';
 import WithdrawalDialog from './components/WithdrawalDialog.jsx';
 import FundingDialog from './components/FundingDialog.jsx';
 import Yield from './features/Yield.jsx';
-import Home from './features/Home.jsx';
+import Home from './features/home/Home.jsx';
 import CreditNav from './features/credit/CreditNav.jsx';
 import Lend from './features/credit/Lend.jsx';
 import Borrow from './features/credit/Borrow.jsx';
-import PTLoop from './features/credit/PTLoop.jsx';
-import Leverage from './features/credit/Leverage.jsx';
-import FixedRates from './features/credit/FixedRates.jsx';
-import CreditPositions from './features/credit/CreditPositions.jsx';
+import Multiply from './features/credit/Multiply.jsx';
 import Perps from './features/Perps.jsx';
-import Options from './features/Options.jsx';
+import Options from './features/options/Options.jsx';
 import Swap from './features/Swap.jsx';
 
 const routes = {
@@ -30,8 +28,9 @@ const routes = {
   '#perps': 'perps',
   '#swap': 'swap',
   '#pt': 'pt',
-  '#fixed': 'fixed',
+  '#fixed': 'lend',
   '#options': 'options',
+  '#options/down': 'options',
   '#options/calls': 'options',
   '#options/puts': 'options',
   '#options/ladder': 'options',
@@ -44,35 +43,20 @@ const titles = {
   options: 'Options',
   swap: 'Swap & Bridge',
 };
+// One calm column. Only the options chain needs the wider desk.
+const CALM = new Set(['home', 'yield', 'lend', 'borrow', 'lev', 'pt', 'swap', 'perps']);
 function currentRoute(previous) {
   if (location.hash === '#portfolio') history.replaceState(null, '', '#home');
   const view = location.hash.startsWith('#yield/') ? 'yield' : routes[location.hash];
   return view ? { view, hash: location.hash } : previous || { view: 'home', hash: '' };
 }
-function sidebarSetting() {
-  try {
-    const saved = localStorage.getItem('vess-sidebar');
-    if (saved) return saved === 'compact';
-  } catch {}
-  return null;
-}
 export default function App() {
   const [route, setRoute] = useState(() => currentRoute());
   const { view } = route;
   const section = titles[view] ? view : 'credit';
-  const [drawer, setDrawer] = useState(false);
-  const [preference, setPreference] = useState(sidebarSetting);
-  const compact = preference ?? view === 'perps';
   const [terminal, setTerminal] = useState(null);
   const [failed, setFailed] = useState(false);
   const previous = useRef(null);
-  const close = () => setDrawer(false);
-  function toggle() {
-    setPreference(!compact);
-    try {
-      localStorage.setItem('vess-sidebar', compact ? 'expanded' : 'compact');
-    } catch {}
-  }
   useLayoutEffect(() => {
     document.body.dataset.view = view;
     if (!terminal) return;
@@ -81,26 +65,9 @@ export default function App() {
     if (changed || view === 'options' || view === 'yield') window.scrollTo(0, 0);
     terminal.activateView(view, changed);
   }, [terminal, route]);
-  useLayoutEffect(() => {
-    document.body.classList.toggle('compact', compact);
-    document.body.classList.toggle('nav-open', drawer);
-    if (drawer) document.querySelector('#side a')?.focus();
-  }, [drawer, compact]);
   useEffect(() => {
-    const navigate = () => {
-      close();
-      setRoute(currentRoute);
-    };
-    const media = matchMedia('(max-width:900px)');
-    const escape = (e) => {
-      if (e.key === 'Escape' && document.body.classList.contains('nav-open')) {
-        close();
-        requestAnimationFrame(() => document.getElementById('burger')?.focus());
-      }
-    };
+    const navigate = () => setRoute(currentRoute);
     window.addEventListener('hashchange', navigate);
-    document.addEventListener('keydown', escape);
-    media.addEventListener('change', close);
     // Trading controllers bind once after the view elements exist. Keep all tickets
     // mounted so route changes preserve pending actions, drafts and wallet listeners.
     import('./terminal/bootstrap.js')
@@ -109,22 +76,23 @@ export default function App() {
         console.error('Terminal initialization failed', e);
         setFailed(true);
       });
-    return () => {
-      window.removeEventListener('hashchange', navigate);
-      document.removeEventListener('keydown', escape);
-      media.removeEventListener('change', close);
-    };
+    return () => window.removeEventListener('hashchange', navigate);
   }, []);
+  const credit = terminal?.credit;
   return (
     <>
       <WalletDialog />
       <WithdrawalDialog />
       <FundingDialog />
-      <Sidebar section={section} close={close} compact={compact} toggle={toggle} />
-      <main className="main tw:min-w-0" inert={drawer}>
-        <Topbar title={titles[section]} terminal={terminal} drawer={drawer} open={() => setDrawer(true)} />
+      <Sidebar section={section} />
+      <main className="main">
+        <Topbar title={titles[section]} terminal={terminal} />
         <ReviewDialog />
-        <div className="wrap tw:mx-auto tw:max-w-[1320px] tw:px-7">
+        <div
+          className={
+            CALM.has(view) || (view === 'options' && route.hash !== '#options/ladder') ? 'wrap calm' : 'wrap desk'
+          }
+        >
           {failed && (
             <p role="alert" className="lv-over">
               The terminal could not start. Reload the page before trading.
@@ -132,17 +100,19 @@ export default function App() {
           )}
           <Notices />
           <CreditNav view={view} />
-          <Home view={view} />
-          {view === 'yield' && <Yield hash={route.hash} terminal={terminal} />}
-          <Perps view={view} />
-          <Options view={view} />
-          <Swap view={view} />
-          <FixedRates view={view} />
-          <PTLoop view={view} />
-          <Borrow view={view} refreshQuote={terminal?.refreshBorrowQuote} />
-          <Leverage view={view} />
-          <Lend view={view} />
-          <CreditPositions view={view} />
+          <Home view={view} terminal={terminal} />
+          <Guard page={route.hash} show={view === 'yield'}>
+            {view === 'yield' && <Yield hash={route.hash} terminal={terminal} />}
+          </Guard>
+          <Perps view={view} terminal={terminal} />
+          <Guard page={route.hash} show={view === 'options'}>
+            <Options view={view} hash={route.hash} actions={terminal} />
+          </Guard>
+          <Swap view={view} actions={terminal?.limit} />
+          <Lend view={view} actions={credit} />
+          <Borrow view={view} actions={credit} />
+          <Multiply view={view} kind="pt" actions={credit} />
+          <Multiply view={view} kind="lev" actions={credit} />
         </div>
       </main>
       <div id="step" role="status" aria-live="polite"></div>

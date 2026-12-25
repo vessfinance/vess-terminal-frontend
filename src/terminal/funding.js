@@ -18,7 +18,7 @@ import {
 import { OPTV } from './optvenues.js';
 import { validateMarket } from './safety.js';
 import { withRpc, reviewAction } from './runtime.js';
-import { reviewBorrow, POOL, FORK, ERC20, log, chainLabel, esc, money, levMarket } from './app.js';
+import { renderActive, reviewBorrow, POOL, FORK, ERC20, log, chainLabel, esc, money } from './app.js';
 import { walletProvider, signer, connect } from './wallet.js';
 import { prepareBatch, flushBatch } from './transactions.js';
 import { terminalState } from './state.js';
@@ -27,8 +27,8 @@ import { deriveSession } from './options.js';
 import { $, features } from './shared.js';
 import { loadUser, renderPerps, isPool, selRow, loadPools } from './perps.js';
 import { loadDeposits } from './lend.js';
-import { ptMarket } from './pt.js';
-import { fxSel, fx } from './fixed.js';
+import { assetOf } from './assets.js';
+import { fundsStore } from './stores.js';
 
 // Exact-input funding. A destination is resolved by the selected market, never by a user-supplied address.
 const Funding = (() => {
@@ -142,6 +142,8 @@ const Funding = (() => {
       BigInt(tx.value || 0) !== (isNative(f) ? raw(input) : 0n)
     )
       throw Error('Unsupported router, approval or native value.');
+    if (raw(e.toAmountMin) < raw(minimum) && plan.quoted)
+      throw Object.assign(Error('The price moved. Check the new amount and try again.'), { moved: true });
     if (raw(e.toAmountMin) < raw(minimum))
       throw Error('Increase the amount. At least ' + amount(minimum, t) + ' must arrive after fees.');
     return { to: tx.to, data: tx.data, value: BigInt(tx.value || 0) };
@@ -454,9 +456,26 @@ const fundVerified = (t) =>
   isNative(t) ||
   t.verificationStatus === 'verified' ||
   [Funding.arb, Funding.mainnet].some((u) => u.chainId === t.chainId && Funding.matches(u.address, t.address));
+// The asset the page suggested to use comes first, then whatever is worth most.
+const suggested = (t) => {
+  const from = fund.dest?.from;
+  return !!from && t.chainId === from.chainId && assetOf(t.symbol) === from.name;
+};
+// Enough of it to cover what is missing and the fees, and never more than there is.
+function fundPrefill(t, initial) {
+  const row = holding(fund.balances, t),
+    { wantUsd } = fund.dest;
+  if (!(wantUsd > 0)) return t.symbol === 'USDC' && fundVerified(t) ? initial : '';
+  if (!(row?.usd > 0) || !(row.amt > 0)) return '';
+  const price = row.usd / row.amt,
+    most = Math.max(0, row.amt - (isNative(t) ? (t.chainId === 1 ? 5 : 0.3) / price : 0)),
+    amount = Math.min((wantUsd * 1.01 + 0.2) / price, most),
+    digits = Math.min(t.decimals, 8);
+  return amount > 0 ? String(Math.floor(amount * 10 ** digits) / 10 ** digits) : '';
+}
 function fundScore(t) {
   const row = holding(fund.balances, t);
-  return row && fundVerified(t) ? row.usd || 0 : -1;
+  return row && fundVerified(t) ? (suggested(t) ? 1e12 : 0) + (row.usd || 0) : -1;
 }
 async function fundTokens(chain, dest) {
   const list = await loadTokens(chain);
@@ -471,7 +490,8 @@ async function fundTokens(chain, dest) {
           dest.kind === 'wallet' &&
           dest.token.chainId === chain &&
           (Funding.matches(t.address, dest.token.address) ||
-            (isNative(t) && (isNative(dest.token) || dest.countsEth)))
+            (isNative(t) && (isNative(dest.token) || dest.countsEth)) ||
+            (dest.countsEth && t.symbol === 'WETH'))
         ),
     )
     .sort((a, b) => fundScore(b) - fundScore(a) || rank(a) - rank(b));
@@ -500,7 +520,7 @@ async function fundChainChanged(initial = '', loaded) {
       fund.tokens.indexOf(selected),
       fund.balances,
     );
-    if (selected.symbol === 'USDC' && fundVerified(selected)) $('fundAmt').value = initial;
+    $('fundAmt').value = fundPrefill(selected, initial);
     $('fundToken').disabled = $('fundAmt').disabled = false;
     fundTokenChanged();
   } catch (e) {
@@ -520,7 +540,7 @@ async function openFunding(dest, initial = '') {
   fundReset();
   const seq = fund.seq;
   $('fundDialog').showModal();
-  $('fundTitle').textContent = 'Fund ' + dest.name;
+  $('fundTitle').textContent = (dest.wantUsd ? 'Get ' : 'Fund ') + dest.name;
   $('fundForm').hidden = false;
   $('fundHash').textContent = '';
   $('fundDismiss').hidden = true;
@@ -544,11 +564,13 @@ async function openFunding(dest, initial = '') {
         ? 'Receive at least 10 USDC at your registered Ethereum deposit address. Derive credits your account after settlement.'
         : dest.kind === 'lend'
           ? 'Receive lending shares for ' + dest.token.symbol + ' on ' + chainLabel(dest.token.chainId) + '.'
-          : 'Receive ' +
-            dest.token.symbol +
-            ' in your wallet on ' +
-            chainLabel(dest.token.chainId) +
-            '. Review and sign the position separately. You may need destination gas.';
+          : dest.wantUsd
+            ? 'It arrives in your wallet. Come back here to continue.'
+            : 'Receive ' +
+              dest.token.symbol +
+              ' in your wallet on ' +
+              chainLabel(dest.token.chainId) +
+              '. Review and sign the position separately. You may need destination gas.';
   fundLock(true);
   fundMessage('Checking wallet balances…');
   const owner = terminalState.account;
@@ -566,7 +588,8 @@ async function openFunding(dest, initial = '') {
     if (seq !== fund.seq || terminalState.account !== owner) return;
     fund.balances = balances;
     const choices = networks.map(networkChoice);
-    const total = (c) => networkBalance([...balances.get(c.id).values()]).rank;
+    const total = (c) =>
+      (dest.from?.chainId === c.id ? 1e12 : 0) + networkBalance([...balances.get(c.id).values()]).rank;
     const funded = networks.filter((c) => balances.has(c.id)).sort((a, b) => total(b) - total(a));
     const fallback = [current, dest.token.chainId, 1].find((id) => networks.some((c) => c.id === id));
     setPicker($('fundChain'), choices, funded[0]?.id ?? fallback, balances);
@@ -782,7 +805,10 @@ async function checkFunding(manual = false) {
         fund.timer = setTimeout(checkFunding, 8000);
       if (j.done) {
         sw.bal = {};
+        // What the wallet holds has changed, so the page reads it again.
+        fundsStore.set(null);
         features.homeDirty?.();
+        renderActive(document.body.dataset.view);
         features.renderHome?.();
         if (j.kind === 'hl')
           loadUser()
@@ -857,24 +883,11 @@ function dismissFunding(j) {
 }
 $('fundChain').onchange = () => fundChainChanged();
 $('fundToken').onchange = () => {
-  $('fundAmt').value = '';
+  const t = fund.tokens[$('fundToken').value];
+  $('fundAmt').value = t && fund.dest.wantUsd ? fundPrefill(t, '') : '';
   fundTokenChanged();
 };
 $('fundAmt').oninput = fundReset;
-$('ptFund').onclick = () => {
-  const r = ptMarket();
-  if (r) openFunding(Funding.wallet('PT loop', r.chainId, r.asset), $('ptDep').value);
-};
-$('levFund').onclick = () => {
-  const r = levMarket();
-  if (r) openFunding(Funding.wallet('Leverage collateral', r.chainId, r.collateral));
-};
-$('fxFund').onclick = () => {
-  const r = fxSel();
-  if (!r) return;
-  const t = fx.side === 'borrow' ? r.collaterals.find((c) => c.address === $('fxColTok').value) : r.asset;
-  if (t) openFunding(Funding.wallet('Fixed rate', r.chainId, t));
-};
 restoreFunding();
 
 export { openFunding, Funding, restoreFunding, fund, trackFundingTransaction };

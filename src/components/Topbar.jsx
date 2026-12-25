@@ -1,37 +1,29 @@
 import { useSyncExternalStore } from 'react';
+import ThemeButton from './ThemeButton.jsx';
 import { accountStore } from '../terminal/stores.js';
-export default function Topbar({ terminal, title, drawer, open }) {
+
+export default function Topbar({ terminal, title }) {
   const owner = useSyncExternalStore(accountStore.subscribe, accountStore.get);
   return (
-    <header className="topbar tw:sticky tw:top-0 tw:z-30 tw:flex tw:items-center tw:gap-[14px] tw:h-16 tw:px-7 tw:mb-1">
+    <header className="topbar">
+      <h2 id="pageTitle" className="sr-only">
+        {title}
+      </h2>
+      <span id="walletChain" hidden></span>
+      <ThemeButton />
       <button
-        className="burger"
-        id="burger"
-        aria-controls="side"
-        onClick={open}
-        aria-expanded={drawer}
-        aria-label="Open menu"
+        id="connect"
+        type="button"
+        onClick={terminal?.connect}
+        title={owner || 'Choose a browser wallet'}
+        disabled={!!owner || !terminal}
+        className={owner ? 'connected' : ''}
       >
-        <svg width="18" height="14" viewBox="0 0 18 14" aria-hidden="true">
-          <path d="M1 1h16M1 7h16M1 13h16" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
-        </svg>
+        {owner ? owner.slice(0, 6) + '…' + owner.slice(-4) : 'Connect wallet'}
       </button>
-      <h2 id="pageTitle">{title}</h2>
-      <div className="top-right tw:ml-auto tw:flex tw:items-center tw:gap-3">
-        <span id="walletChain" hidden></span>
-        <button
-          id="connect"
-          onClick={terminal?.connect}
-          title={owner || 'Choose a browser wallet'}
-          disabled={!!owner || !terminal}
-          className={owner ? 'btn connected' : 'btn'}
-        >
-          {owner ? owner.slice(0, 6) + '…' + owner.slice(-4) : 'Connect wallet'}
-        </button>
-        <button id="disconnect" onClick={terminal?.disconnect} className="btn btn-sm" hidden={!owner}>
-          Disconnect
-        </button>
-      </div>
+      <button id="disconnect" type="button" onClick={terminal?.disconnect} hidden={!owner}>
+        Disconnect
+      </button>
     </header>
   );
 }

@@ -30,7 +30,20 @@ function heat(t) {
     f = (t - x0) / (x1 - x0 || 1);
   return `rgb(${c0.map((v, i) => Math.round(v + (c1[i] - v) * f)).join(',')})`;
 }
-export { fmtUsd, money, pct, heat };
+// Whole dollars for headline figures.
+const dollars = (n) => (Number.isFinite(n) ? '$' + Math.round(Math.abs(n)).toLocaleString('en-US') : '—');
+// "26 Feb", with the year only when it is needed to tell two dates apart.
+const shortDate = (time) => {
+  const date = new Date(time),
+    far = date.getTime() - Date.now() > 300 * 864e5;
+  return date.toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+    ...(far && { year: 'numeric' }),
+  });
+};
+export { fmtUsd, money, pct, heat, dollars, shortDate };
 
 // Group the whole part without rounding the fractional digits through Number.
 export function quantity(exact) {
@@ -42,3 +55,7 @@ export function balanceUsd(value) {
   if (value && Math.abs(value) < 0.01) return (value < 0 ? '−' : '') + '<$0.01';
   return value.toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 }
+
+// The asset behind a token's name on one network.
+export const assetOf = (symbol) =>
+  /^USD(T|T0|₮0)$/.test(symbol) ? 'USDT' : /^W?ETH$/.test(symbol) ? 'ETH' : symbol;

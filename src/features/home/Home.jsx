@@ -1,0 +1,327 @@
+import { useState, useSyncExternalStore } from 'react';
+import { accountStore, activityStore, holdingsStore } from '../../terminal/stores.js';
+import { dollars, money, shortDate } from '../../terminal/format.js';
+import Coin from '../../components/Coin.jsx';
+import { Go, Result } from '../../components/ui.jsx';
+import { sample } from './sample.js';
+
+const useStore = (s) => useSyncExternalStore(s.subscribe, s.get);
+const PLACES = {
+  Yield: ['#yield', 'Earn funding, price moves cancel out'],
+  Credit: ['#credit', 'Lend, borrow or multiply'],
+  Perps: ['#perps', 'Go long or short'],
+  Options: ['#options', 'Up, down or get paid upfront'],
+};
+const signed = (n) =>
+  (n < 0 ? '−' : '+') +
+  '$' +
+  Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const line = (values, width, y) =>
+  'M' + values.map((v, i) => ((i / (values.length - 1)) * width).toFixed(1) + ' ' + y(v).toFixed(1)).join('L');
+
+function Profit({ value }) {
+  return (
+    <span className={value == null ? '' : value < 0 ? 'caution' : 'gain'}>
+      {value == null ? '—' : signed(value)}
+    </span>
+  );
+}
+function Spark({ values, plain }) {
+  if (!values || values.length < 2) return <span />;
+  const low = Math.min(...values),
+    range = Math.max(...values) - low;
+  return (
+    <span>
+      <svg className={'spark' + (plain ? ' plain' : '')} viewBox="0 0 104 30" aria-hidden="true">
+        <path d={line(values, 104, (v) => (range ? 27 - ((v - low) / range) * 24 : 15))} />
+      </svg>
+    </span>
+  );
+}
+
+const HEIGHT = 220;
+function Chart({ values, end }) {
+  const [at, setAt] = useState(null);
+  const low = Math.min(...values),
+    high = Math.max(...values),
+    pad = (high - low) * 0.1 || Math.max(1, high * 0.01),
+    bottom = low - pad,
+    top = high + pad * 1.6,
+    y = (v) => ((top - v) / (top - bottom)) * HEIGHT;
+  const raw = (top - bottom) / 4.2,
+    power = 10 ** Math.floor(Math.log10(raw)),
+    step = [1, 2, 2.5, 5, 10].map((n) => n * power).find((n) => n >= raw) || raw;
+  const ticks = [];
+  for (let v = Math.ceil(bottom / step) * step; v < top - step * 0.1; v += step) ticks.push(v);
+  const last = values.length - 1,
+    day = (i) => shortDate(end - (last - i) * 864e5),
+    place = at == null ? '' : at / last < 0.12 ? 'first' : at / last > 0.88 ? 'last' : '';
+  return (
+    <div className="worth">
+      <div
+        className="plot"
+        onPointerMove={(e) => {
+          const box = e.currentTarget.getBoundingClientRect();
+          setAt(Math.min(last, Math.max(0, Math.round(((e.clientX - box.left) / box.width) * last))));
+        }}
+        onPointerLeave={() => setAt(null)}
+      >
+        {ticks.map((v) => (
+          <div className="rule" key={v} style={{ top: (y(v) / HEIGHT) * 100 + '%' }}>
+            <span>{step < 1 ? money(v) : dollars(v)}</span>
+          </div>
+        ))}
+        <svg
+          viewBox={'0 0 776 ' + HEIGHT}
+          preserveAspectRatio="none"
+          role="img"
+          aria-label="Net worth over the past month"
+        >
+          <path d={line(values, 776, y)} />
+        </svg>
+        {at != null && (
+          <div className="cursor" style={{ left: (at / last) * 100 + '%' }}>
+            <span className={place}>
+              {day(at)}, {dollars(values[at])}
+            </span>
+          </div>
+        )}
+      </div>
+      <div className="dates">
+        <span>{day(0)}</span>
+        <span>Today</span>
+      </div>
+    </div>
+  );
+}
+
+function Foot({ owner, info, terminal }) {
+  if (!owner)
+    return (
+      <div className="foot">
+        <p>Connect your wallet to see your portfolio performance across categories.</p>
+        <Go id="homeConnect" disabled={!terminal} onClick={() => terminal.connect()}>
+          Connect wallet
+        </Go>
+      </div>
+    );
+  if (info?.vaultClaim)
+    return (
+      <div className="foot">
+        <p>
+          {money(info.vaultClaim.claim)} from {info.vaultClaim.name} is ready to claim.
+        </p>
+        <a className="go" href={'#yield/vaults/' + info.vaultClaim.slug}>
+          Claim {money(info.vaultClaim.claim)}
+        </a>
+      </div>
+    );
+  if (info?.rewards)
+    return (
+      <div className="foot" id="hRewards">
+        <p>
+          {info.rewards.usd == null
+            ? 'Rewards in ' + info.rewards.symbols.join(', ') + ' are'
+            : money(info.rewards.usd) + ' of rewards is'}{' '}
+          ready to claim.
+        </p>
+        <a
+          className="go"
+          target="_blank"
+          rel="noopener noreferrer"
+          href={'https://app.merkl.xyz/users/' + encodeURIComponent(owner)}
+        >
+          Claim on Merkl
+        </a>
+      </div>
+    );
+  return null;
+}
+
+function Group({ group: g, open, toggle, owner, ideas, review }) {
+  const [small, setSmall] = useState(false);
+  const [href, hint] = PLACES[g.key] || [];
+  if (!g.items.length && href)
+    return (
+      <a className="holding" href={href}>
+        <span>
+          <b>{g.key}</b>
+          <small>{hint}</small>
+        </span>
+        <span>$0</span>
+        <span />
+        <span>—</span>
+        <span />
+      </a>
+    );
+  const hidden = g.items.filter((x) => x.small).length;
+  return (
+    <div className="held" data-group={g.key}>
+      <button type="button" className="holding" aria-expanded={open} onClick={toggle}>
+        <span>
+          <b>{g.key}</b>
+          <small>{g.summary || 'Nothing here yet'}</small>
+        </span>
+        <span>{dollars(g.value)}</span>
+        <Spark values={g.trend} plain={g.key === 'Wallet'} />
+        <Profit value={g.profit} />
+        <svg viewBox="0 0 14 9" aria-hidden="true">
+          <path d="M1 1.5l6 6 6-6" />
+        </svg>
+      </button>
+      {open && (
+        <div className="inside">
+          {g.items
+            .filter((x) => small || !x.small)
+            .map((x, i) => (
+              <div className="holding" key={i} title={x.address}>
+                <span className="with-icon">
+                  {x.icon && <Coin symbol={x.icon} src={x.logo} />}
+                  <span>
+                    {x.name}
+                    <small>{x.detail}</small>
+                  </span>
+                </span>
+                <span>
+                  {x.value === undefined
+                    ? ''
+                    : x.value === null
+                      ? 'No price'
+                      : x.value < 1 && x.value > 0
+                        ? money(x.value)
+                        : (x.value < 0 ? '−' : '') + dollars(x.value)}
+                </span>
+                <span />
+                <Profit value={x.profit} />
+                <span />
+              </div>
+            ))}
+          {g.key === 'Credit' &&
+            ideas?.slice(0, 2).map((idea) => (
+              <div className="offer" key={idea.target.market + idea.loan}>
+                <p>
+                  {idea.target.protocol} {idea.loan ? 'charges' : 'pays'} {(idea.target.apy * 100).toFixed(2)}% on{' '}
+                  {idea.target.chain}. Moving {idea.loan ? 'saves' : 'earns'} about {money(idea.saving)}{' '}
+                  {idea.loan ? '' : 'more '}a year.
+                </p>
+                <button type="button" className="text" onClick={() => review(idea)}>
+                  See it
+                </button>
+              </div>
+            ))}
+          {hidden > 0 && (
+            <button type="button" className="text" onClick={() => setSmall(!small)}>
+              {small ? 'Hide' : 'Show'} {hidden} small {hidden === 1 ? 'balance' : 'balances'}
+            </button>
+          )}
+          {href && (
+            <a className="text" href={href}>
+              {owner ? 'Manage in ' : 'Open '}
+              {g.key}
+            </a>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function Home({ view, terminal }) {
+  const owner = useStore(accountStore),
+    info = useStore(holdingsStore),
+    log = useStore(activityStore);
+  const [open, setOpen] = useState(null);
+  if (view !== 'home') return null;
+  const loading = !!owner && (!info || info.loading || info.owner !== owner),
+    shown = owner ? info : sample;
+  return (
+    <div id="homeView" aria-busy={loading}>
+      <div className="pair">
+        <div>
+          <span className="caption">Net worth</span>
+          <div className="figure" id="hNet">
+            <strong>{loading ? <span className="pf-shimmer" /> : dollars(shown.net)}</strong>
+          </div>
+          <div className="under">
+            <span>
+              {loading
+                ? 'Reading your balances'
+                : shown.change == null
+                  ? 'Your history starts today'
+                  : signed(shown.change) + (owner ? ' since ' + shortDate(shown.since) : ' in the past month')}
+            </span>
+          </div>
+        </div>
+        <div>
+          <span className="caption">Profit</span>
+          <Result bad={!loading && shown.profit < 0}>
+            {loading ? '—' : shown.profit == null ? '—' : signed(shown.profit)}
+          </Result>
+          <div className="under">
+            <span>
+              {loading
+                ? '\u00a0'
+                : shown.profitNote || (shown.profit == null ? 'No open trades' : 'On open trades')}
+            </span>
+          </div>
+        </div>
+      </div>
+      {!loading && shown.history.length > 1 && <Chart values={shown.history} end={Date.now()} />}
+      {!loading && <Foot owner={owner} info={info} terminal={terminal} />}
+      {!loading &&
+        info?.notes?.map((note) => (
+          <p className="why notice" key={note}>
+            {note}{' '}
+            <button type="button" className="text" onClick={() => terminal.home.refresh()}>
+              Refresh
+            </button>
+          </p>
+        ))}
+      <section className="part" id="holdings">
+        <div className="part-head">
+          <h2>Where your money is</h2>
+        </div>
+        <div className="holding head" aria-hidden="true">
+          <span />
+          <span>Value</span>
+          <span>Past month</span>
+          <span>Profit</span>
+          <span />
+        </div>
+        {loading
+          ? [0, 1, 2, 3, 4].map((i) => (
+              <div className="holding" key={i}>
+                <span className="pf-shimmer" />
+                <span className="pf-shimmer" />
+              </div>
+            ))
+          : shown.groups.map((g) => (
+              <Group
+                key={g.key}
+                group={g}
+                owner={owner}
+                open={open === g.key}
+                toggle={() => setOpen(open === g.key ? null : g.key)}
+                ideas={info?.ideas}
+                review={terminal?.home.review}
+              />
+            ))}
+      </section>
+      {log.length > 0 && (
+        <section className="part" id="activity">
+          <div className="part-head">
+            <h2>Just now</h2>
+          </div>
+          {log.map(({ time, label, hash }) => (
+            <div className="offer" key={hash}>
+              <p>{label}</p>
+              <p className="why">
+                {time}, {hash.slice(0, 8)}…{hash.slice(-4)}
+              </p>
+            </div>
+          ))}
+        </section>
+      )}
+    </div>
+  );
+}

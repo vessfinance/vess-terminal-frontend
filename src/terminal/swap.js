@@ -9,6 +9,7 @@ import { terminalState } from './state.js';
 import { walletProvider, connect, signer } from './wallet.js';
 import { Funding } from './funding.js';
 import { openBatch, flushBatch } from './transactions.js';
+import { LIMIT_CHAINS, placeOrder, renderLimit } from './limit.js';
 
 // Swap & Bridge: any token → any token across 60+ EVM chains, routed by LI.FI (keyless API, browser-direct).
 // One quote = best route across DEXs + bridges; we approve (if ERC-20) + send its transaction (one confirmation with
@@ -35,6 +36,7 @@ const PIN = [
   'HYPE',
 ];
 let sw = {
+  mode: 'now',
   chains: [],
   tokens: {},
   from: { chainId: 42161, token: null },
@@ -245,13 +247,21 @@ async function swGo() {
       receiver: owner,
       input,
       router: LIFI_ROUTERS[from.chainId],
-      minimum: sw.quote?.estimate?.toAmountMin || '1',
+      // The fresh route is priced seconds later. A move this small is normal, a bigger one needs another look.
+      minimum: String((BigInt(expected.estimate?.toAmountMin || 1) * 997n) / 1000n || 1n),
+      quoted: true,
       slippage: sw.slip,
     };
     const requestedAt = Date.now();
     const q = await getQuote(true),
       cross = from.chainId !== to.chainId;
-    const t = Funding.validate(q, plan);
+    let t;
+    try {
+      t = Funding.validate(q, plan);
+    } catch (e) {
+      if (e.moved) sw.quote = q; // show the new amount, so the next click is for that one
+      throw e;
+    }
     if (owner !== terminalState.account) throw Error('Wallet changed. Review this swap again.');
     sw.quote = q;
     renderSwap();
@@ -356,62 +366,79 @@ async function renderSwap() {
   $('swToTok').innerHTML = tokBtn('to');
   $('swSlipBtn').textContent = `Slippage ${+(sw.slip * 100).toFixed(2)}%`;
   document.querySelectorAll('#swSlip button').forEach((b) => b.classList.toggle('on', +b.dataset.s === sw.slip));
-  $('swFromUsd').textContent = f?.priceUSD && amt ? '≈ ' + money(amt * +f.priceUSD) : '';
+  $('swFromUsd').textContent = f?.priceUSD && amt ? money(amt * +f.priceUSD) : '';
   const out = q ? +ethers.formatUnits(q.estimate.toAmount, q.action.toToken.decimals) : 0;
   $('swOut').textContent = q ? fmtAmt(out) : '0';
   $('swOut').classList.toggle('loading', sw.qBusy);
-  $('swToUsd').textContent = q?.estimate?.toAmountUSD ? '≈ ' + money(+q.estimate.toAmountUSD) : '';
+  $('swToUsd').textContent = q?.estimate?.toAmountUSD ? money(+q.estimate.toAmountUSD) : '';
   const cross = sw.from.chainId !== sw.to.chainId;
 
-  const go = $('swGo');
+  const go = $('swGo'),
+    waits = sw.mode === 'limit';
+  document
+    .querySelectorAll('#swMode button')
+    .forEach((b) => b.setAttribute('aria-pressed', String((b.dataset.m === 'limit') === waits)));
+  $('swLimitBox').hidden = $('swOrders').hidden = !waits;
+  $('swRoute').hidden = $('swSlipBtn').hidden = waits;
+  const order = waits ? renderLimit() : null;
+  if (waits) {
+    $('swOut').textContent = order.out ? fmtAmt(order.out) : '0';
+    $('swOut').classList.remove('loading');
+    $('swToUsd').textContent = t.priceUSD && order.out ? money(order.out * +t.priceUSD) : '';
+    go.disabled =
+      terminalState.busy || (terminalState.account && (!(amt > 0) || !(order.rate > 0) || order.blocked));
+    go.textContent = terminalState.busy
+      ? 'Confirm in your wallet'
+      : !terminalState.account
+        ? 'Connect wallet'
+        : !(amt > 0)
+          ? 'Enter an amount'
+          : 'Place limit order';
+    go.onclick = () => (terminalState.account ? placeOrder() : connect());
+    return showBalances(f, t, amt, go);
+  }
+
   go.disabled = terminalState.busy || (terminalState.account && (!(amt > 0) || !q || sw.qBusy));
   go.textContent = terminalState.busy
-    ? 'Confirm in your wallet…'
+    ? 'Confirm in your wallet'
     : !terminalState.account
       ? 'Connect wallet'
       : !(amt > 0)
         ? 'Enter an amount'
         : sw.qBusy && !q
-          ? 'Finding the best route…'
+          ? 'Finding the best route'
           : !q
             ? sw.qErr
               ? 'No route found'
-              : 'Finding the best route…'
-            : `${cross ? 'Bridge' : 'Swap'} ${fmtAmt(amt)} ${f.symbol} → ${t.symbol}`;
+              : 'Finding the best route'
+            : `${cross ? 'Bridge' : 'Swap'} ${fmtAmt(amt)} ${f.symbol} to ${t.symbol}`;
   go.onclick = swGo;
 
   // route panel
   const e = q?.estimate,
-    fee = e ? (e.feeCosts || []).reduce((a, x) => a + (+x.amountUSD || 0), 0) : 0,
     gas = e ? (e.gasCosts || []).reduce((a, x) => a + (+x.amountUSD || 0), 0) : 0;
   const lost = e?.fromAmountUSD && e?.toAmountUSD ? +e.fromAmountUSD - +e.toAmountUSD : null;
   const tr = sw.track,
     trackHtml = !tr
       ? ''
       : `<div class="sw-track ${tr.status === 'DONE' ? 'done' : tr.status === 'FAILED' ? 'fail' : ''}">
-      <b>${tr.status === 'DONE' ? 'Arrived ✓' : tr.status === 'FAILED' ? 'Bridge failed' : 'Bridging…'}</b> ${esc(tr.q.action.fromToken.symbol)} on ${esc(chainOf(tr.q.action.fromChainId)?.name || '')} → ${esc(tr.q.action.toToken.symbol)} on ${esc(chainOf(tr.q.action.toChainId)?.name || '')}
-      <div class="muted" style="font-size:12.5px;margin-top:4px">${esc(tr.sub || (tr.status === 'DONE' ? '' : 'Waiting for the destination chain. Usually seconds to a few minutes.'))}</div>
+      <b>${tr.status === 'DONE' ? 'Arrived' : tr.status === 'FAILED' ? 'Bridge failed' : 'Bridging'}</b> ${esc(tr.q.action.fromToken.symbol)} on ${esc(chainOf(tr.q.action.fromChainId)?.name || '')} to ${esc(tr.q.action.toToken.symbol)} on ${esc(chainOf(tr.q.action.toChainId)?.name || '')}
+      <div class="muted" style="margin-top:4px">${esc(tr.sub || (tr.status === 'DONE' ? '' : 'Waiting for the destination chain. Usually seconds to a few minutes.'))}</div>
       ${tr.recv?.txLink ? `<a class="link" href="${esc(tr.recv.txLink)}" target="_blank" rel="noopener">View on destination explorer</a>` : ''}</div>`;
   $('swRoute').innerHTML = !q
-    ? `<h3>Route</h3><p class="muted">${sw.qErr ? esc(sw.qErr) : !(amt > 0) ? 'Enter an amount to see the best route.' : 'Finding the best route across DEXs and bridges…'}</p>${trackHtml}`
+    ? `<h3>Route</h3><p class="muted">${sw.qErr ? esc(sw.qErr) : !(amt > 0) ? 'Enter an amount to see the best route.' : 'Finding the best route.'}</p>${trackHtml}`
     : `<h3>Best route</h3>
-      <div class="tool">${img(q.toolDetails?.logoURI, '', q.toolDetails?.name || q.tool)}<span><b>${esc(q.toolDetails?.name || q.tool)}</b><small>${cross ? 'bridge' : 'swap'} · ~${Math.max(1, Math.round((e.executionDuration || 30) / 60))} min</small></span></div>
-      <div class="path">${(q.includedSteps || [])
-        .filter((s) => s.type !== 'protocol')
-        .map(
-          (s) =>
-            `<span>${esc(s.type === 'cross' ? 'Bridge' : 'Swap')} · ${esc(s.toolDetails?.name || s.tool)}</span>`,
-        )
-        .join('<i>→</i>')}</div>
+      <div class="tool">${img(q.toolDetails?.logoURI, '', q.toolDetails?.name || q.tool)}<span><b>${esc(q.toolDetails?.name || q.tool)}</b><small>${cross ? 'Bridge' : 'Swap'}, about ${Math.max(1, Math.round((e.executionDuration || 30) / 60))} min</small></span></div>
       <dl>
         <div><dt>Rate</dt><dd>1 ${esc(f.symbol)} = ${fmtAmt(out / amt)} ${esc(t.symbol)}</dd></div>
-        <div><dt>You receive at least</dt><dd>${fmtAmt(+ethers.formatUnits(e.toAmountMin, q.action.toToken.decimals))} ${esc(t.symbol)}</dd></div>
-        <div><dt>Network fee</dt><dd>${money(gas)}</dd></div>
-        <div><dt>Route fees</dt><dd>${money(fee)}</dd></div>
-        ${lost != null ? `<div><dt>Total cost (fees + price impact)</dt><dd>${money(Math.max(0, lost))} · ${((Math.max(0, lost) / +e.fromAmountUSD) * 100).toFixed(2)}%</dd></div>` : ''}
-        <div><dt>Slippage limit</dt><dd>${+(sw.slip * 100).toFixed(2)}%</dd></div>
+        <div><dt>You get at least</dt><dd>${fmtAmt(+ethers.formatUnits(e.toAmountMin, q.action.toToken.decimals))} ${esc(t.symbol)}</dd></div>
+        <div><dt>Network fee</dt><dd>${gas < 0.01 ? 'Under $0.01' : money(gas)}</dd></div>
+        ${lost != null ? `<div><dt>Total cost</dt><dd>${money(Math.max(0, lost))} (${((Math.max(0, lost) / +e.fromAmountUSD) * 100).toFixed(2)}%)</dd></div>` : ''}
       </dl>${trackHtml}`;
 
+  return showBalances(f, t, amt, go);
+}
+async function showBalances(f, t, amt, go) {
   const owner = terminalState.account;
   const [fb, tb] = await Promise.all([balanceOf('from'), balanceOf('to')]);
   if (owner !== terminalState.account || f !== sw.from.token || t !== sw.to.token) return;
@@ -420,7 +447,7 @@ async function renderSwap() {
   $('swMax').hidden = fb == null;
   if (terminalState.account && fb != null && amt > +fb + 1e-12 && !terminalState.busy) {
     go.disabled = true;
-    go.textContent = `Not enough ${f.symbol} (you have ${quantity(fb)})`;
+    go.textContent = `Not enough ${f.symbol}`;
   }
 }
 
@@ -505,13 +532,43 @@ async function renderPick() {
 function choose(token) {
   const side = sw.pick;
   sw[side] = { chainId: sw.pickChain, token };
+  if (sw.mode === 'limit') sameNetwork(side);
   $('swPick').hidden = true;
   sw.quote = null;
   renderSwap();
   requote();
 }
 
+// A limit order trades on one network, so the other side follows the one that was picked.
+async function sameNetwork(side = 'from') {
+  const other = side === 'from' ? 'to' : 'from',
+    id = sw[side].chainId;
+  if (sw[other].chainId === id && !same(sw[other].token.address, sw[side].token.address)) return;
+  const list = await loadTokens(id).catch(() => []),
+    dollar = /USD/.test(sw[side].token.symbol);
+  const token =
+    (sw[other].chainId !== id &&
+      list.find((x) => x.symbol === sw[other].token.symbol && x.symbol !== sw[side].token.symbol)) ||
+    (dollar ? list.find(isNative) : list.find((x) => x.symbol === 'USDC')) ||
+    list.find((x) => !same(x.address, sw[side].token.address));
+  if (!token) return;
+  sw[other] = { chainId: id, token };
+  sw.quote = null;
+  renderSwap();
+  requote();
+}
 // ---------- wiring ----------
+document.querySelectorAll('#swMode button').forEach(
+  (b) =>
+    (b.onclick = async () => {
+      sw.mode = b.dataset.m;
+      if (sw.mode === 'limit' && sw.ready) {
+        if (!LIMIT_CHAINS.has(sw.from.chainId) && LIMIT_CHAINS.has(sw.to.chainId)) await sameNetwork('to');
+        else await sameNetwork('from');
+      }
+      renderSwap();
+    }),
+);
 ['swFromTok', 'swToTok'].forEach((id) => ($(id).onclick = () => openPick($(id).dataset.side)));
 $('swPickClose').onclick = () => ($('swPick').hidden = true);
 $('swPick').onclick = (e) => {
@@ -553,9 +610,14 @@ $('swMax').onclick = async () => {
   const b = await balanceOf('from');
   if (b == null) return;
   const keep = isNative(sw.from.token) ? Math.min(b * 0.02, 0.005) : 0; // leave a little native token for gas
-  $('swAmt').value = Math.max(0, b - keep)
-    .toFixed(Math.min(8, sw.from.token.decimals))
-    .replace(/\.?0+$/, '');
+  // Cut, never round up: one digit too high and the wallet does not have enough.
+  const digits = Math.min(8, sw.from.token.decimals),
+    [whole, rest = ''] = keep
+      ? Math.max(0, b - keep)
+          .toFixed(12)
+          .split('.')
+      : String(b).split('.');
+  $('swAmt').value = (whole + '.' + rest.slice(0, digits)).replace(/\.?0+$/, '');
   sw.quote = null;
   renderSwap();
   requote();

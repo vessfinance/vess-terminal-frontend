@@ -4,7 +4,7 @@ import { pickerStore, accountStore, activityStore, holdingsStore } from './store
 import { FORK, switchChain, loadPositions, log, same, renderPositions } from './app.js';
 import { terminalState } from './state.js';
 import { ptS } from './pt.js';
-import { fx } from './fixed.js';
+import { resetFixed } from './fixed.js';
 import { op } from './options.js';
 import { pp, tick } from './perps.js';
 
@@ -350,6 +350,7 @@ const Wallets = (() => {
   });
   async function disconnect() {
     remember(null, null);
+    if (terminalState.account) features.forgetTradingKeys?.(terminalState.account);
     const provider = clear();
     log('Wallet disconnected.');
     try {
@@ -385,26 +386,12 @@ async function signer() {
   return wallet;
 }
 
-// Update both wallet indicators before any market, transfer or balance reads.
+// Update the wallet indicator before any market, transfer or balance reads.
 function renderWalletIdentity(owner) {
-  const label = owner && owner.slice(0, 6) + '…' + owner.slice(-4);
   accountStore.set(owner);
   activityStore.set([]);
   holdingsStore.set(null);
   $('walletChain').hidden = true;
-  $('hWallet').classList.toggle('on', !!owner);
-  $('hWallet').replaceChildren(document.createElement('i'), label || 'No wallet');
-  $('hWallet').title = owner || '';
-  $('homeView').classList.toggle('has-wallet', !!owner);
-  $('hIdeas').hidden = true;
-  $('hRewards').hidden = true;
-  $('hRewards').replaceChildren();
-  $('hMatches').replaceChildren();
-  $('hRefresh').hidden = !owner;
-  $('hRefresh').disabled = false;
-  for (const id of ['hState', 'hTabs', 'hRows']) {
-    $(id).replaceChildren();
-  }
 }
 
 async function refreshWalletView(refresh) {
@@ -422,7 +409,7 @@ function setWalletAccount(owner) {
   terminalState.account = owner;
   renderWalletIdentity(owner);
   features.renderKeyControls?.();
-  terminalState.walletChainId = null;
+  terminalState.walletChainId = terminalState.readChainId = null;
   terminalState.positions = [];
   terminalState.borrowKey = null;
   if (typeof terminalState.deposits !== 'undefined') terminalState.deposits = [];
@@ -430,15 +417,9 @@ function setWalletAccount(owner) {
     ptS.positions = [];
     ptS.wallet = [];
   }
-  if (typeof fx !== 'undefined') {
-    fx.positions = [];
-    fx.failed = [];
-    fx.posFor = null;
-    fx.posBusy = false;
-  }
+  resetFixed();
   if (typeof op !== 'undefined') {
-    op.pos = [];
-    op.posFor = null;
+    op.derive = null;
   }
   if (typeof pp !== 'undefined')
     Object.assign(pp, {
@@ -464,15 +445,25 @@ function setWalletAccount(owner) {
     features.restoreWithdrawal,
     renderPositions,
     features.renderDeposits,
+    features.renderLend,
+    features.renderBorrow,
     features.renderSwap,
     features.renderOptions,
-    features.renderFixed,
     features.renderPT,
     features.renderPerps,
   ]) {
     if (refresh) void refreshWalletView(refresh);
   }
   if (owner) {
+    // A key from an earlier visit skips the set-up step, so it is back before the first order can be placed.
+    void features.restoreKeys?.(owner).then((found) => {
+      if (!found || terminalState.account !== owner) return;
+      pp.userFor = null; // ask Hyperliquid again whether this key is still approved
+      pp.sync?.checked?.delete('settings');
+      features.renderPerps?.();
+      features.renderOptions?.();
+      if (document.body.dataset.view === 'perps') void tick();
+    });
     void loadPositions();
     if (document.body.dataset.view === 'perps') void tick();
   }

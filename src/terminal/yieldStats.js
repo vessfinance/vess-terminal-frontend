@@ -78,27 +78,3 @@ export function bookOf(stats, vaults, now = Date.now()) {
     unlisted: stats ? Math.max(0, stats.positions.open - stats.open.length) : 0,
   };
 }
-
-export const median = (values) => {
-  const s = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(s.length / 2);
-  return !s.length ? null : s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
-};
-
-// The best market for each asset and venue, open ones first. `covered`: 7-day funding is on the paying side of breakeven.
-export function marketNow(rows) {
-  const best = new Map();
-  for (const r of [...(rows || [])].sort((a, b) => b.open - a.open || b.apy - a.apy)) {
-    const key = r.venue + ':' + r.asset;
-    if (!best.has(key)) best.set(key, r);
-  }
-  const all = [...best.values()];
-  const open = all.filter((r) => r.open);
-  const covered = open.filter((r) => {
-    const d7 = r.funding?.trailing.d7;
-    if (!Number.isFinite(d7)) return false;
-    return r.perp === 'short' ? d7 > r.breakevenFundingApr : d7 < r.breakevenFundingApr;
-  });
-  const assets = open.filter((r, i) => open.findIndex((x) => x.asset === r.asset) === i);
-  return { all, open, assets, covered: covered.length, median: median(open.map((r) => r.apy)) };
-}

@@ -1,5 +1,7 @@
+import { perpManageStore } from './stores.js';
 import { ethers } from 'ethers';
 import { tradingKey, keyLifetime, saveKey } from './sessions.js';
+import { marketIcon } from './logos.js';
 import {
   VENUES,
   gmxPositions,
@@ -18,12 +20,13 @@ import {
   depthOf,
 } from './venues.js';
 import { apiJson, userError, venueFetch, timing } from './runtime.js';
-import { sourceStatus, log, money, switchChain, ERC20, send, esc, pct, fmtUsd } from './app.js';
+import { sourceStatus, log, money, esc, fmtUsd } from './app.js';
+import { chartColors, themeStore } from './theme.js';
+import { chartTools, INDICATORS } from './chartTools.js';
 import { HL } from './hl.js';
 import { terminalState } from './state.js';
-import { connect, walletProvider, signer } from './wallet.js';
+import { connect, walletProvider } from './wallet.js';
 import { $ } from './shared.js';
-import { img } from './swap.js';
 import { openFunding, Funding } from './funding.js';
 
 // Perps aggregator: every market on Hyperliquid (incl. its HIP-3 TradFi dexes), GMX, gTrade, Lighter, Aster and dYdX in one
@@ -35,11 +38,23 @@ import { openFunding, Funding } from './funding.js';
 const BUILDER = '0x92f77d44895c22618d1515c3446a9a18559166f8'; // fee recipient; needs ≥100 USDC on Hyperliquid to be accepted
 const BUILDER_F = 10,
   BUILDER_MAX = '0.01%'; // f is in tenths of a basis point: 10 = 0.01%
-const HL_BRIDGE = '0x2df1c51e09aecf9cacb7bc98cb1742757f163df7',
-  ARB_USDC = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
-  HL_MIN_DEPOSIT = 5;
+const HL_BRIDGE = '0x2df1c51e09aecf9cacb7bc98cb1742757f163df7';
 const HL_USDC = 'USDC:0x6d1e7cde53ba9467b783cb7c530ce054'; // spot token id, used by sendAsset between dexes
 const MKT_SLIP = 0.03; // Hyperliquid market orders are IOC limits this far through the mid
+function stored(key, fallback) {
+  try {
+    return JSON.parse(localStorage.getItem(key)) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+function store(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* private windows keep choices for this visit only */
+  }
+}
 let pp = {
   coin: 'ETH',
   sel: { v: 'hl', id: 'ETH' },
@@ -73,16 +88,9 @@ let pp = {
   spotUsdc: 0,
   pool: { pos: [], pending: [], at: 0, usdc: null },
   pslip: 0.005,
-  pick: { tab: 'all', sub: 'all', venue: 'all', sort: 'vol', dir: -1, q: '', i: 0 },
-  favs: new Set(
-    JSON.parse(
-      (() => {
-        try {
-          return localStorage.getItem('pp-favs');
-        } catch {}
-      })() || '[]',
-    ),
-  ),
+  pick: { kind: 'all', sort: 'vol', dir: -1, q: '', i: 0 },
+  ind: stored('pp-ind', { Volume: true }),
+  favs: new Set(stored('pp-favs', [])),
 };
 
 const market = (c = pp.coin) => pp.markets.find((m) => m.name === c);
@@ -96,9 +104,6 @@ const fmtPx = (x) =>
       : x >= 1
         ? x.toLocaleString(undefined, { maximumFractionDigits: 3 })
         : x.toPrecision(4);
-const sgn = (x, f) => (x >= 0 ? '+' : '') + f(x);
-const yr = (x) => (x == null ? '—' : (x >= 0 ? '' : '−') + (Math.abs(x) * 100).toFixed(2) + '%'); // yearly holding cost
-const coinIcon = (s) => `https://app.hyperliquid.xyz/coins/${encodeURIComponent(s)}.svg`;
 
 // ---------- selected market ----------
 const aggRows = () => pp.agg?.rows || [];
@@ -407,6 +412,9 @@ const useBuilder = () => pp.builderOk && pp.approved >= BUILDER_F;
 const ready = () =>
   !!terminalState.account && pp.agentOk && !!agentKey() && (!pp.builderOk || pp.approved >= BUILDER_F);
 
+// Enough to close or cancel. The builder fee is only needed for new orders.
+const canOrder = () => !!terminalState.account && pp.agentOk && !!agentKey();
+
 async function tick() {
   if (document.body.dataset.view !== 'perps' || document.visibilityState !== 'visible') return;
   try {
@@ -456,9 +464,7 @@ async function enableTrading() {
     if (!pp.agentOk || !agentKey()) {
       const owner = terminalState.account,
         exp = Math.floor(Date.now() / 1000) + keyLifetime;
-      log(
-        'Approve a seven-day Vess key. Reloading or disconnecting removes it locally. It can place orders but never withdraw…',
-      );
+      log('Approve trading in your wallet, once every 7 days. Vess can then place orders, never withdraw…');
       const w = ethers.Wallet.createRandom(),
         a = {
           type: 'approveAgent',
@@ -530,7 +536,74 @@ async function placeOrder() {
   renderPerps();
 }
 
-async function closePerp(p) {
+// Close and Cancel use the saved trading key. Only a missing, expired or revoked key needs the wallet again.
+async function withTrading(run) {
+  if (terminalState.busy) return;
+  // Right after a reload the check with Hyperliquid may still be running. Wait for it before asking for anything.
+  if (!canOrder() && agentKey()) {
+    pp.userFor = null;
+    await loadUser(true).catch(() => {});
+  }
+  if (!canOrder()) await enableTrading();
+  if (canOrder()) await run();
+}
+// The market of an open position, also when its dex is not the one on screen.
+async function marketOf(coin) {
+  if (!market(coin)) await loadMarkets(coin.includes(':') ? coin.split(':')[0] : '');
+  return market(coin);
+}
+// Take profit and stop loss that belong to the whole position.
+const exitOrders = (coin) =>
+  pp.orders.filter((o) => o.coin === coin && o.isTrigger && (o.isPositionTpsl || o.reduceOnly));
+const isTakeProfit = (o) => /^Take Profit/i.test(o.orderType);
+function exitsOf(coin) {
+  const found = exitOrders(coin),
+    at = (list) => +list[0]?.triggerPx || 0;
+  return { tp: at(found.filter(isTakeProfit)), sl: at(found.filter((o) => !isTakeProfit(o))) };
+}
+// One Hyperliquid action on an open position: signs with the trading key, then reads the account again.
+async function onPosition(run) {
+  terminalState.busy = true;
+  renderPerps();
+  try {
+    log(await run(), 'ok');
+  } catch (e) {
+    log(hlError(e.message), 'bad');
+  }
+  terminalState.busy = false;
+  await loadUser().catch(refreshFailed);
+  renderPerps();
+}
+const setExits = (p, tp, sl) =>
+  onPosition(async () => {
+    const m = await marketOf(p.coin),
+      long = +p.szi > 0,
+      old = exitOrders(p.coin);
+    const order = (px, tpsl) => ({
+      a: m.i,
+      b: !long,
+      // Sold at the market once triggered. This is the worst price it may take.
+      p: HL.pxWire(px * (long ? 0.9 : 1.1), m.szDecimals),
+      s: p.szi.replace('-', ''),
+      r: true,
+      t: { trigger: { isMarket: true, triggerPx: HL.pxWire(px, m.szDecimals), tpsl } },
+    });
+    const orders = [...(tp ? [order(tp, 'tp')] : []), ...(sl ? [order(sl, 'sl')] : [])];
+    // The new ones go in before the old ones leave, so there is never a moment without.
+    if (orders.length) await l1({ type: 'order', orders, grouping: 'positionTpsl' });
+    if (old.length) await l1({ type: 'cancel', cancels: old.map((o) => ({ a: m.i, o: o.oid })) });
+    return orders.length
+      ? 'Set. It stays on Hyperliquid when you close Vess.'
+      : 'Take profit and stop loss removed.';
+  });
+const addMargin = (p, usd) =>
+  onPosition(async () => {
+    const m = await marketOf(p.coin);
+    await l1({ type: 'updateIsolatedMargin', asset: m.i, isBuy: true, ntli: Math.round(usd * 1e6) });
+    return `Added ${usd} USDC of margin.`;
+  });
+// part: the share to close, 1 for all of it.
+async function closePerp(p, part = 1) {
   const m = market(p.coin);
   terminalState.busy = true;
   renderPerps();
@@ -546,7 +619,7 @@ async function closePerp(p) {
           a: mk.i,
           b: !long,
           p: HL.pxWire(mid * (long ? 1 - MKT_SLIP : 1 + MKT_SLIP), mk.szDecimals),
-          s: p.szi.replace('-', ''),
+          s: part < 1 ? HL.szWire(Math.abs(+p.szi) * part, mk.szDecimals) : p.szi.replace('-', ''),
           r: true,
           t: { limit: { tif: 'Ioc' } },
         },
@@ -603,34 +676,6 @@ async function moveUsdc(toDex) {
   }
   terminalState.busy = false;
   await loadUser().catch(refreshFailed);
-  renderPerps();
-}
-
-// Deposit: native USDC on Arbitrum sent to Hyperliquid's bridge is credited to the sender in about a minute.
-// Below 5 USDC it is lost forever (Hyperliquid docs), so smaller amounts are refused here.
-async function depositHL() {
-  const amt = +$('ppDepAmt').value || 0;
-  if (amt < HL_MIN_DEPOSIT)
-    return log(
-      `Minimum deposit is ${HL_MIN_DEPOSIT} USDC. Smaller amounts are lost by Hyperliquid's bridge.`,
-      'bad',
-    );
-  terminalState.busy = true;
-  renderPerps();
-  try {
-    await switchChain(42161);
-    const s = await signer(),
-      me = await s.getAddress(),
-      t = new ethers.Contract(ARB_USDC, [...ERC20, 'function transfer(address,uint256) returns (bool)'], s),
-      v = ethers.parseUnits(String(amt), 6);
-    const have = await t.balanceOf(me);
-    if (have < v) throw new Error(`You have ${ethers.formatUnits(have, 6)} USDC on Arbitrum, not ${amt}.`);
-    await send(`Deposit ${amt} USDC to Hyperliquid`, t, 'transfer', [HL_BRIDGE, v]);
-    log('Deposit sent. It shows up on Hyperliquid in about a minute.', 'ok');
-  } catch (e) {
-    log(userError(e), 'bad');
-  }
-  terminalState.busy = false;
   renderPerps();
 }
 
@@ -920,6 +965,7 @@ function onWs(msg) {
   } else if (msg.channel === 'candle' && src?.hl === d.s && d.i === pp.tf && tvC) {
     tvC.update(bar(d));
     tvV.update(vbar(d));
+    tools.update(bar(d));
     legend(bar(d), true);
   }
 }
@@ -927,13 +973,14 @@ function onWs(msg) {
 // ---------- chart: candles + volume (TradingView lightweight-charts) ----------
 let tv = null,
   tvC,
-  tvV;
+  tvV,
+  tools;
 const TF_MS = { '1m': 60e3, '5m': 300e3, '15m': 900e3, '1h': 3600e3, '4h': 14400e3, '1d': 86400e3 };
 const bar = (k) => ({ time: Math.floor(k.t / 1000), open: +k.o, high: +k.h, low: +k.l, close: +k.c });
 const vbar = (k) => ({
   time: Math.floor(k.t / 1000),
   value: +k.v,
-  color: +k.c >= +k.o ? 'rgba(75,210,156,.35)' : 'rgba(255,129,141,.35)',
+  color: +k.c >= +k.o ? chartColors().upSoft : chartColors().downSoft,
 });
 const decOf = (px) => Math.max(0, Math.min(6, 4 - Math.floor(Math.log10(px || 1)))); // 5 significant figures
 const dec = (m) =>
@@ -960,21 +1007,20 @@ function ensureChart() {
     return;
   }
   const theme = getComputedStyle($('ppTv'));
-  const buy = theme.getPropertyValue('--buy').trim();
-  const sell = theme.getPropertyValue('--sell').trim();
+  const { up: buy, down: sell } = chartColors();
   tv = LightweightCharts.createChart($('ppTv'), {
     autoSize: true,
     layout: {
       background: { type: 'solid', color: 'transparent' },
-      textColor: theme.getPropertyValue('--mute').trim(),
-      fontFamily: 'JetBrains Mono, monospace',
-      fontSize: 11,
+      textColor: chartColors().text,
+      fontFamily: theme.fontFamily,
+      fontSize: 12,
     },
-    grid: { vertLines: { color: 'rgba(255,255,255,.035)' }, horzLines: { color: 'rgba(255,255,255,.035)' } },
-    rightPriceScale: { borderColor: 'rgba(255,255,255,.08)' },
+    grid: { vertLines: { visible: false }, horzLines: { color: chartColors().grid } },
+    rightPriceScale: { borderVisible: false },
     crosshair: { mode: 0 },
     timeScale: {
-      borderColor: 'rgba(255,255,255,.08)',
+      borderVisible: false,
       timeVisible: true,
       secondsVisible: false,
       tickMarkFormatter: (t, type) =>
@@ -984,6 +1030,8 @@ function ensureChart() {
         ),
     },
     localization: {
+      priceFormatter: (x) =>
+        x.toLocaleString('en-US', { minimumFractionDigits: chartDec, maximumFractionDigits: chartDec }),
       timeFormatter: (t) =>
         localT(t).toLocaleString(undefined, {
           month: 'short',
@@ -1001,30 +1049,67 @@ function ensureChart() {
     wickUpColor: buy,
     wickDownColor: sell,
   });
-  tvC.priceScale().applyOptions({ scaleMargins: { top: 0.08, bottom: 0.24 } });
   tvV = tv.addHistogramSeries({
     priceFormat: { type: 'volume' },
     priceScaleId: '',
     lastValueVisible: false,
     priceLineVisible: false,
   });
-  tvV.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+  tools = chartTools(tv, tvC, tvV, $('ppTv'));
+  tools.show(pp.ind);
   tv.subscribeCrosshairMove((e) => legend(e.seriesData?.get(tvC)));
+  tv.subscribeClick((e) => {
+    if (tools.click(e)) renderTools();
+  });
 }
 let lastBar = null,
-  chartDec = 2,
-  chartName = '';
+  chartDec = 2;
 // live = the newest candle (kept for when the crosshair leaves the chart); otherwise the hovered candle
 function legend(b, live) {
   if (live) lastBar = b;
   b = b || lastBar;
   if (!b) return;
-  const f = (x) => x.toFixed(chartDec),
-    ch = b.close - b.open,
-    cls = ch >= 0 ? 'up' : 'dn';
-  $('ppOhlc').innerHTML =
-    `${esc(chartName)} · ${pp.tf} &nbsp; O <b class="${cls}">${f(b.open)}</b> H <b class="${cls}">${f(b.high)}</b> L <b class="${cls}">${f(b.low)}</b> C <b class="${cls}">${f(b.close)}</b> <b class="${cls}">${ch >= 0 ? '+' : ''}${f(ch)} (${((ch / b.open) * 100).toFixed(2)}%)</b>`;
+  const f = (x) => x.toLocaleString('en-US', { minimumFractionDigits: chartDec, maximumFractionDigits: chartDec });
+  $('ppOhlc').className = 't-ohlc ' + (b.close >= b.open ? 'up' : 'dn');
+  $('ppOhlc').textContent = `O ${f(b.open)}  H ${f(b.high)}  L ${f(b.low)}  C ${f(b.close)}`;
 }
+// The buttons above the chart.
+function renderTools() {
+  const drawing = tools?.drawing,
+    label = drawing ? 'Click two points on the chart' : tools?.drawn ? 'Clear lines' : 'Draw a line';
+  $('ppDraw').setAttribute('aria-pressed', !!drawing);
+  $('ppDraw').title = label;
+  $('ppDraw').setAttribute('aria-label', label);
+  $('ppInd').innerHTML = INDICATORS.map(
+    (x) =>
+      `<label class="t-check"><input type="checkbox" data-ind="${x}" ${pp.ind[x] ? 'checked' : ''}/>${x}</label>`,
+  ).join('');
+}
+// Your entry, limit price and liquidation price on the chart.
+function renderLines(order = []) {
+  const r = selRow();
+  if (!tools || !r) return;
+  const held = isHl(r) && hlPositions().find((p) => p.coin === r.id);
+  const lines = held
+    ? [
+        {
+          price: +held.entryPx,
+          title: `${+held.szi > 0 ? 'Long' : 'Short'} ${held.szi.replace('-', '')} ${r.n}`,
+          bad: +held.szi < 0,
+        },
+        ...(held.liquidationPx ? [{ price: +held.liquidationPx, title: 'Liquidation', bad: true }] : []),
+      ]
+    : [];
+  tools.setLines([...lines, ...order.filter((x) => x.price > 0 && !(held && x.title === 'Liquidation'))]);
+}
+// The chart is made again in the other colours.
+themeStore.subscribe(() => {
+  if (!tv) return;
+  tv.remove();
+  tv = tvC = tvV = tools = null;
+  pp.chartFor = null;
+  renderPerps();
+});
 const chartKey = (src) => (src ? (src.hl ? 'hl:' + src.hl : 'gmx:' + src.gmx) + ':' + pp.tf : 'none');
 async function loadChart(r) {
   ensureChart();
@@ -1033,10 +1118,11 @@ async function loadChart(r) {
     key = chartKey(src);
   pp.chartFor = key;
   pp.chartAt = Date.now();
-  $('ppChartNote').textContent = src?.via ? `Price chart from ${src.via} (same asset)` : '';
   if (!src) {
     tvC.setData([]);
     tvV.setData([]);
+    tools.setBars([]);
+    lastBar = null;
     $('ppOhlc').textContent = 'No price chart for this market.';
     return;
   }
@@ -1060,7 +1146,6 @@ async function loadChart(r) {
       .map(([t, o, h, l, cl]) => ({ time: t, open: o, high: h, low: l, close: cl }));
   if (pp.chartFor !== key || !c.length) return; // switched again while loading
   chartDec = decOf(c.at(-1).close);
-  chartName = src.hl ? src.hl : src.gmx;
   tvC.applyOptions({ priceFormat: { type: 'price', precision: chartDec, minMove: 10 ** -chartDec } });
   tvC.setData(c);
   tvV.setData(
@@ -1068,10 +1153,12 @@ async function loadChart(r) {
       ? c.map((k) => ({
           time: k.time,
           value: k.v,
-          color: k.close >= k.open ? 'rgba(75,210,156,.35)' : 'rgba(255,129,141,.35)',
+          color: k.close >= k.open ? chartColors().upSoft : chartColors().downSoft,
         }))
       : [],
   );
+  tools.setBars(c.map(({ time, open, high, low, close }) => ({ time, open, high, low, close })));
+  renderTools();
   legend(c.at(-1), true);
   tv.timeScale().setVisibleLogicalRange({ from: c.length - 120, to: c.length + 4 });
 }
@@ -1098,7 +1185,7 @@ function renderPerps(fromTick) {
   renderPositions2();
   const r = selRow();
   if (!r) {
-    $('ppStats').innerHTML = '<dd class="muted">Loading markets…</dd>';
+    $('ppStats').innerHTML = '<dd>Loading markets</dd>';
     return;
   }
   if (isHl(r) && !market(r.id)) {
@@ -1125,50 +1212,39 @@ function renderPerps(fromTick) {
   wsSync();
   renderBar(r);
   if (!$('ppPick').hidden && !fromTick) renderPicker();
-  if (isPool(r)) renderPool(r);
-  else renderBook();
+  renderBook();
   renderTicket();
 }
 
+// yearly funding as the hourly figure traders know
+const hourly = (year) => (year == null ? '—' : (year < 0 ? '−' : '') + (Math.abs(year) / 87.6).toFixed(4) + '%');
 function renderBar(r) {
-  const m = isHl(r) && market(r.id),
-    V = VENUES[r.v];
-  $('ppCoinIc').innerHTML = img(coinIcon(isHl(r) ? r.id : r.s), '', r.s);
-  $('ppCoin').textContent = r.n + (r.v === 'gtrade' && r.s.includes('/') ? '' : '-USD');
-  $('ppLevMax').textContent = r.lev ? r.lev + '×' : '';
-  $('ppVenue').innerHTML =
-    `<span class="vtag ${V.kind}">${esc(venueName(r))} · ${V.kind === 'pool' ? 'POOL' : 'ORDER BOOK'}</span>`;
+  const m = isHl(r) && market(r.id);
+  $('ppCoin').textContent = r.n;
+  if ($('ppIcon').dataset.s !== r.s) {
+    $('ppIcon').dataset.s = r.s;
+    $('ppIcon').innerHTML = marketIcon(esc(r.s), sibs(r));
+  }
+  $('ppVenue').textContent = r.v === 'hl' && r.dex ? 'Hyperliquid, ' + r.dex : VENUES[r.v].name;
   const mark = m ? +m.markPx : r.px,
     chg = m ? mark / +m.prevDayPx - 1 : r.ch;
   if (!pp.last || !isHl(r)) $('ppPrice').textContent = '$' + fmtPx(m ? +m.midPx || mark : r.px);
-  const st = [];
-  if (m) st.push(['Mark', fmtPx(mark)], ['Oracle', fmtPx(+m.oraclePx)]);
-  if (chg != null) st.push(['24h change', sgn(chg, pct), chg >= 0 ? 'up' : 'dn']);
-  if (r.vol != null || m) st.push(['24h volume', fmtUsd(m ? +m.dayNtlVlm : r.vol), '', 'hide-xs']);
-  if (isPool(r)) st.push(['Open interest L / S', `${fmtUsd(r.pool.oiL)} / ${fmtUsd(r.pool.oiS)}`, '', 'hide-xs']);
-  else if (r.oi != null || m) st.push(['Open interest', fmtUsd(m ? +m.openInterest * mark : r.oi), '', 'hide-xs']);
-  if (m)
-    st.push([
-      'Funding / 1h',
-      (+m.funding * 100).toFixed(4) + '%',
-      +m.funding >= 0 ? 'up' : 'dn',
-      '',
-      'Paid every hour; positive means longs pay shorts',
-    ]);
-  st.push([
-    'Long / short per year',
-    `${yr(r.fl)} / ${yr(r.fs)}`,
-    '',
-    '',
-    isPool(r)
-      ? 'Funding + borrow fee, yearly. Negative = that side earns.'
-      : 'Funding, yearly. Negative = that side earns.',
-  ]);
-  $('ppStats').innerHTML = st
-    .map(
-      ([k, v, cls = '', hide = '', t = '']) =>
-        `<div class="${hide}"${t ? ` title="${esc(t)}"` : ''}><dt>${k}</dt><dd class="${cls}">${v}</dd></div>`,
-    )
+  $('ppChange').textContent = Number.isFinite(chg)
+    ? (chg < 0 ? '−' : '+') + (Math.abs(chg) * 100).toFixed(2) + '%'
+    : '';
+  $('ppChange').className = chg < 0 ? 'dn' : 'up';
+  const oi = isPool(r) ? (r.pool.oiL || 0) + (r.pool.oiS || 0) : m ? +m.openInterest * mark : r.oi;
+  $('ppStats').innerHTML = [
+    ['24h volume', fmtUsd(m ? +m.dayNtlVlm : r.vol)],
+    ['Open interest', fmtUsd(oi)],
+    [
+      'Funding 1h',
+      m
+        ? (+m.funding < 0 ? '−' : '') + (Math.abs(+m.funding) * 100).toFixed(4) + '%'
+        : hourly(pp.side === 'long' ? r.fl : r.fs),
+    ],
+  ]
+    .map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`)
     .join('');
   renderVenueCosts(r);
 }
@@ -1176,69 +1252,65 @@ function renderBar(r) {
 function venueFees() {
   return { hl: pp.fee, builder: useBuilder() ? BUILDER_F / 1e5 : 0 };
 }
-function costLabel(usd) {
-  if (usd == null) return '—';
-  if (usd && Math.abs(usd) < 0.01) return (usd < 0 ? '−' : '') + '<$0.01';
-  return (
-    (usd < 0 ? '−' : '') +
-    '$' +
-    Math.abs(usd).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-  );
-}
+const WHY = {
+  'Enter a size': '',
+  'Insufficient pool capacity': 'No room',
+  'Low market activity for size': 'Too small',
+  'Funding unavailable': 'No funding data',
+  'Fee unavailable': 'No fee data',
+};
+// Every venue with this asset, cheapest first for the chosen side and size.
 function renderVenueCosts(r) {
-  const size = +$('ppSz').value || 0,
+  // Fees are a share of the size, so an example size shows them before one is entered.
+  const size = +$('ppSz').value || 1000,
     long = pp.side === 'long';
   const ranked = rankVenues(sibs(r), long, size, venueFees());
-  const first = ranked[0],
-    best = first && !first.reason ? first : null;
-  const heading = (long ? 'Long ' : 'Short ') + r.s + ' · ' + money(size);
-  $('ppVenues').innerHTML =
-    `<span class="muted">${esc(heading)}</span>` +
-    ranked
-      .map((item) => {
-        const { row, fee, daily, depth, reason } = item;
-        const liquidity = (row.v === 'gmx' ? 'Pool capacity ' : 'Open interest + 24h volume ') + fmtUsd(depth);
-        const hint = [
-          reason,
-          liquidity,
-          'Annual holding rate ' + yr(long ? row.fl : row.fs),
-          canTrade(row) ? '' : 'External venue',
-        ]
-          .filter(Boolean)
-          .join(' · ');
-        return `<button type="button" class="vchip ${row === r ? 'on' : ''} ${canTrade(row) ? '' : 'ext'}" data-v="${row.v}" data-id="${esc(row.id)}" title="${esc(hint)}">
-      ${item === best ? '★ ' : ''}${esc(venueName(row))}${canTrade(row) ? '' : ' ↗'}
-      <small>${size > 0 ? esc(costLabel(fee)) + ' open · ' + esc(costLabel(daily)) + '/day' : 'Enter a size'}</small></button>`;
-      })
-      .join('') +
-    `<span class="muted rec-why">${best ? '★ ' + esc(venueName(best.row)) + (canTrade(best.row) ? '' : ' (external)') : size > 0 ? 'No qualifying venue' : 'Enter a size to compare'} · Estimated opening fee, then daily funding and liquidity. Negative daily cost earns funding.</span>`;
+  const mine = ranked.filter((x) => canTrade(x.row)),
+    best = mine.find((x) => !x.reason);
+  $('ppVenues').innerHTML = [...mine, ...ranked.filter((x) => !canTrade(x.row))]
+    .map((item) => {
+      const { row, fee, reason } = item;
+      const tag = item === best ? 'Best' : !canTrade(row) ? 'View only' : (WHY[reason] ?? reason);
+      return `<button type="button" class="t-row" aria-pressed="${row === r}" data-v="${row.v}" data-id="${esc(row.id)}"><span><b>${esc(row.v === 'hl' && row.dex ? 'Hyperliquid, ' + row.dex : VENUES[row.v].name)}</b><em class="${item === best ? 'up' : ''}">${esc(tag)}</em></span><span>${fee != null ? ((fee / size) * 100).toFixed(3) + '%' : '—'}</span><span>${hourly(long ? row.fl : row.fs)}</span></button>`;
+    })
+    .join('');
 }
 
+const press = (group, on) =>
+  document.querySelectorAll(group + ' button').forEach((b) => b.setAttribute('aria-pressed', on(b)));
 function renderBook() {
   const r = selRow();
   if (!r) return;
-  document.querySelectorAll('#ppBookTabs button').forEach((b) => {
-    b.classList.toggle('on', b.dataset.t === pp.bookTab);
-    b.hidden = b.dataset.t === 'trades' && !isHl(r);
-  });
+  if (isPool(r)) return renderPool(r);
+  document.querySelector('#ppBookTabs [data-t=book]').textContent = 'Order book';
+  document.querySelector('#ppBookTabs [data-t=trades]').hidden = !isHl(r);
+  press('#ppBookTabs', (b) => b.dataset.t === pp.bookTab);
   const m = isHl(r) ? market(r.id) : null,
-    name = r.n,
+    name = esc(r.n),
     d = m ? dec(m) : decOf(r.px),
-    f = (x) => (+x).toFixed(d),
-    sz = (x) => (+x).toLocaleString(undefined, { maximumFractionDigits: m ? m.szDecimals : 4 });
+    f = (x) => (+x).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }),
+    sz = (x) => (+x >= 1000 ? Math.round(x).toLocaleString('en-US') : +(+x).toPrecision(4)),
+    head = $('ppObHead');
+  head.hidden = false;
   if (pp.bookTab === 'trades') {
-    $('ppObHead').innerHTML = `<span>Price</span><span>Size (${esc(name)})</span><span>Time</span>`;
+    head.innerHTML = `<span>Price</span><span>${name}</span><span>Time</span>`;
     $('ppBook').innerHTML =
-      `<div class="trades">${pp.trades.map((t) => `<div class="row ${t.side === 'B' ? 'bid' : 'ask'}" style="--w:0%"><span>${f(t.px)}</span><span>${sz(t.sz)}</span><span class="muted">${new Date(t.time).toLocaleTimeString(undefined, { hour12: false })}</span></div>`).join('') || '<p class="muted" style="padding:12px">Waiting for trades…</p>'}</div>`;
+      pp.trades
+        .slice(0, 20)
+        .map(
+          (t) =>
+            `<div class="t-level ${t.side === 'B' ? 'bid' : 'ask'}"><span>${f(t.px)}</span><span>${sz(t.sz)}</span><span>${new Date(t.time).toLocaleTimeString('en-GB')}</span></div>`,
+        )
+        .join('') || '<p>Waiting for trades.</p>';
     return;
   }
-  $('ppObHead').innerHTML = `<span>Price</span><span>Size (${esc(name)})</span><span>Total (${esc(name)})</span>`;
+  head.innerHTML = `<span>Price</span><span>${name}</span><span>Total</span>`;
   if (!pp.book) {
-    $('ppBook').innerHTML =
-      `<p class="muted" style="padding:12px">Loading ${esc(VENUES[r.v].name)} order book…</p>`;
+    $('ppBook').innerHTML = '<p>Loading the order book.</p>';
     return;
   }
-  const N = 11,
+  // As many levels as fit beside the chart.
+  const N = Math.max(5, Math.min(9, Math.floor(($('ppBook').clientHeight - 36) / 48))),
     cum = (l) => {
       let t = 0;
       return l.slice(0, N).map((x) => ({ ...x, tot: (t += +x.sz) }));
@@ -1247,40 +1319,48 @@ function renderBook() {
     asks = cum(pp.book[1]),
     max = Math.max(bids.at(-1)?.tot || 0, asks.at(-1)?.tot || 0) || 1;
   const row = (x, cls) =>
-    `<div class="row ${cls}" data-px="${x.px}" style="--w:${((x.tot / max) * 100).toFixed(1)}%"><span>${f(x.px)}</span><span>${sz(x.sz)}</span><span>${sz(x.tot)}</span></div>`;
+    `<button type="button" tabindex="-1" class="t-level ${cls}" data-px="${x.px}"><i style="width:${((x.tot / max) * 100).toFixed(1)}%"></i><span>${f(x.px)}</span><span>${sz(x.sz)}</span><span>${sz(x.tot)}</span></button>`;
   const bb = +bids[0]?.px,
-    ba = +asks[0]?.px,
-    spread = ba - bb;
+    ba = +asks[0]?.px;
   $('ppBook').innerHTML =
     asks
       .slice()
       .reverse()
       .map((x) => row(x, 'ask'))
       .join('') +
-    `<div class="spread"><span>Mid ${f((ba + bb) / 2)}</span><span>Spread ${f(spread)} (${((spread / ba) * 100).toFixed(3)}%)</span></div>` +
+    `<p class="t-spread"><b>$${f((ba + bb) / 2)}</b><span>Spread ${f(ba - bb)}</span></p>` +
     bids.map((x) => row(x, 'bid')).join('');
 }
 
-// pool panel: who's long vs short, what the pool can still take, and what holding costs on each side
+// Pool venues have no order book. Show what the pool holds and what each side pays.
 function renderPool(r) {
   const p = r.pool,
-    tot = p.oiL + p.oiS || 1,
     gmx = r.v === 'gmx';
-  const line = (k, v, cls = '', t = '') =>
-    `<div class="kv"${t ? ` title="${esc(t)}"` : ''}><span>${k}</span><b class="num ${cls}">${v}</b></div>`;
-  $('ppPool').innerHTML = `
-    <div class="pool-skew"><div class="lbl"><span class="up">Longs ${fmtUsd(p.oiL)}</span><span class="dn">Shorts ${fmtUsd(p.oiS)}</span></div>
-      <div class="bar"><i style="width:${((p.oiL / tot) * 100).toFixed(1)}%"></i></div>
-      <p class="muted">${p.oiL > p.oiS ? 'More longs than shorts: longs pay funding to shorts.' : p.oiS > p.oiL ? 'More shorts than longs: shorts pay funding to longs.' : 'Balanced.'}</p></div>
-    <h4>Holding cost, per year</h4>
-    ${line('Funding · long / short', `${yr(p.fundL)} / ${yr(p.fundS)}`, '', 'Negative = that side earns it')}
-    ${line('Borrow fee · long / short', gmx ? `${yr(p.borL)} / ${yr(p.borS)}` : `${yr(p.bor)} / ${yr(p.bor)}`, '', 'Paid to liquidity providers for the pool capacity you use')}
-    ${line('Net · long / short', `${yr(r.fl)} / ${yr(r.fs)}`)}
-    <h4>Pool</h4>
-    ${gmx ? line('Room for new longs', fmtUsd(p.liqL)) + line('Room for new shorts', fmtUsd(p.liqS)) + line('Pool', esc(p.name)) : line('Spread', (p.spread * 100).toFixed(3) + '%') + line('Min position', money(p.minPos))}
-    ${line('Open / close fee', gmx ? '0.04–0.06% + price impact' : (p.fee * 100).toFixed(3) + '% each')}
-    ${line('Max leverage', r.lev + '×')}
-    <p class="fine">No order book: you trade against the ${esc(VENUES[r.v].name)} liquidity pool at the oracle price. Your transaction queues the order and a keeper fills it a few seconds later; if the price moves past your slippage it's cancelled and refunded.</p>`;
+  document.querySelector('#ppBookTabs [data-t=book]').textContent = 'Pool';
+  document.querySelector('#ppBookTabs [data-t=trades]').hidden = true;
+  press('#ppBookTabs', (b) => b.dataset.t === 'book');
+  $('ppObHead').hidden = true;
+  $('ppBook').innerHTML =
+    '<dl class="t-sum">' +
+    [
+      ['Longs', fmtUsd(p.oiL)],
+      ['Shorts', fmtUsd(p.oiS)],
+      ['Long cost 1h', hourly(r.fl)],
+      ['Short cost 1h', hourly(r.fs)],
+      ...(gmx
+        ? [
+            ['Room for longs', fmtUsd(p.liqL)],
+            ['Room for shorts', fmtUsd(p.liqS)],
+          ]
+        : [
+            ['Spread', (p.spread * 100).toFixed(3) + '%'],
+            ['Minimum', money(p.minPos)],
+          ]),
+      ['Max leverage', r.lev + '×'],
+    ]
+      .map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`)
+      .join('') +
+    '</dl>';
 }
 
 // slippage for a market order of `coins`, walking the book from the best price
@@ -1301,10 +1381,50 @@ function slip(coins, buy) {
   return Math.abs(avg / best - 1);
 }
 
+const sum = (rows) =>
+  ($('ppSum').innerHTML = rows
+    .filter(Boolean)
+    .map(([k, v, bad]) => `<div><dt>${k}</dt><dd class="${bad ? 'dn' : ''}">${v}</dd></div>`)
+    .join(''));
+function putIn(usd) {
+  const text = usd && usd < 100 ? cents(usd) : '$' + Math.round(usd).toLocaleString('en-US');
+  $('ppMargin').textContent = text;
+  $('ppIn').classList.toggle('long', text.length > 8);
+}
+const cents = (n) => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// A connected account can trade without a wallet prompt, so an example size must never be left in the box.
+let sizeTouched = false,
+  sizeOwner = null;
+// The big figure is drawn by React, so it has to hear about every change made here.
+function writeSize(value, touched) {
+  $('ppSz').value = value;
+  $('ppSz').dispatchEvent(new Event('input', { bubbles: true }));
+  sizeTouched = touched;
+}
 function renderTicket() {
   const r = selRow();
   if (!r) return;
-  if (!canTrade(r)) return renderExtTicket(r);
+  if (!sizeTouched && sizeOwner !== terminalState.account) {
+    sizeOwner = terminalState.account;
+    return writeSize(sizeOwner ? '' : '5000', false);
+  }
+  const trade = canTrade(r);
+  $('ppExt').hidden = trade;
+  $('ppTicket').hidden = !trade;
+  if (!trade) return renderExtTicket(r);
+  press('#ppSide', (b) => b.dataset.v === pp.side);
+  $('ppQuick').innerHTML = (
+    terminalState.account
+      ? [
+          ['25%', 0.25],
+          ['50%', 0.5],
+          ['75%', 0.75],
+          ['Max', 1],
+        ].map(([t, v]) => [t, 'p', v])
+      : [1000, 5000, 10000].map((v) => [v.toLocaleString('en-US'), 'usd', v])
+  )
+    .map(([t, k, v]) => `<button type="button" class="text" data-${k}="${v}">${t}</button>`)
+    .join('');
   if (isPool(r)) return renderPoolTicket(r);
   const m = market(r.id);
   if (!m) return;
@@ -1314,33 +1434,25 @@ function renderTicket() {
   lev.max = m.maxLeverage;
   pp.lev = Math.max(1, Math.min(pp.lev, m.maxLeverage));
   lev.value = pp.lev;
-  lev.style.setProperty('--p', ((pp.lev - 1) / Math.max(1, m.maxLeverage - 1)) * 100 + '%');
-  $('ppLevX').textContent = $('ppLevChip').textContent = pp.lev + '×';
-  $('ppMode').textContent = m.onlyIsolated ? 'Isolated' : 'Cross';
-  $('ppLevLbl').textContent = `Leverage · ${m.onlyIsolated ? 'isolated' : 'cross'}`;
-  document.querySelectorAll('#ppSide button').forEach((b) => b.classList.toggle('on', b.dataset.v === pp.side));
-  document.querySelectorAll('#ppType button').forEach((b) => b.classList.toggle('on', b.dataset.v === pp.type));
+  $('ppLevX').textContent = pp.lev + '×';
+  $('ppLevMax').textContent = 'Max ' + lev.max + '×';
+  press('#ppType', (b) => b.dataset.v === pp.type);
   $('ppType').hidden = false;
   $('ppPxF').hidden = pp.type !== 'limit';
-  $('ppReduceW').hidden = false;
+  // Only useful with a position here to reduce.
+  $('ppReduceW').hidden = !hlPositions().some((p) => p.coin === m.name);
+  if ($('ppReduceW').hidden) $('ppReduce').checked = false;
   $('ppSlipF').hidden = true;
   const avail = hlAvail(dex),
-    maxUsd = avail * pp.lev;
-  const posi = hlPositions().find((p) => p.coin === m.name);
-  $('ppAvailL').textContent = dex ? `Available on ${dex}` : 'Available to trade';
-  $('ppAvail').textContent = money(avail).replace('$', '') + ' USDC';
-  $('ppAddFunds').hidden = false;
-  $('ppCurPos').innerHTML = posi
-    ? `<span class="${+posi.szi > 0 ? 'up' : 'dn'}">${esc(posi.szi)} ${esc(r.n)}</span>`
-    : `0 ${esc(r.n)}`;
-  $('ppMaxSz').textContent = terminalState.account && pp.st ? `max ${money(maxUsd)}` : '';
+    main = hlAvail(''),
+    separate = !!dex && !pp.unified; // HIP-3 markets keep their own USDC
+  $('ppAvailL').textContent = 'You have';
+  $('ppAvail').textContent = amount(terminalState.account ? avail : 0) + ' USDC';
+  $('ppAddFunds').hidden = !terminalState.account;
   const usd = +$('ppSz').value || 0,
     mid = midOf(m),
     px = pp.type === 'limit' ? +$('ppPx').value || mid : mid,
     long = pp.side === 'long';
-  const pr = $('ppPctR');
-  pr.value = maxUsd ? Math.min(100, Math.round((usd / maxUsd) * 100)) : 0;
-  pr.style.setProperty('--p', pr.value + '%');
   const mm = 1 / (2 * m.maxLeverage),
     liq = long ? px * (1 - 1 / pp.lev + mm) : px * (1 + 1 / pp.lev - mm);
   // HIP-3 fees: the deployer can scale them (×2 at scale 1); growth-mode markets charge 10% of that
@@ -1348,147 +1460,161 @@ function renderTicket() {
   const coins = px ? usd / px : 0,
     sl = pp.type === 'market' ? slip(coins, long) : 0,
     fee = usd * (rate + (useBuilder() ? BUILDER_F / 1e5 : 0));
-  $('ppSum').innerHTML = `
-    <div><dt title="Isolated estimate; cross margin uses your whole balance, so it sits further away">Liquidation price ≈</dt><dd>${usd ? fmtPx(liq) : '—'}</dd></div>
-    <div><dt>Order value</dt><dd>${money(usd)} · ${coins.toFixed(Math.min(6, m.szDecimals))} ${esc(r.n)}</dd></div>
-    <div><dt>Margin required</dt><dd>${money(usd / pp.lev)}</dd></div>
-    <div><dt>Slippage</dt><dd class="${sl > 0.005 ? 'dn' : ''}">${pp.type !== 'market' ? '—' : sl == null ? 'deeper than book' : `Est ${(sl * 100).toFixed(3)}% / Max ${MKT_SLIP * 100}%`}</dd></div>
-    <div><dt>Fees</dt><dd>${money(fee)}</dd></div>`;
+  putIn(usd / pp.lev);
+  sum([
+    ['Liquidation price', usd && pp.lev > 1 ? '$' + fmtPx(liq) : '—', usd && Math.abs(liq / px - 1) < 0.08],
+    ['Fee', usd ? cents(fee) : '—'],
+    pp.type === 'market' && usd > 0 && (sl == null || sl > 0.001)
+      ? ['Price impact', sl == null ? 'High' : (sl * 100).toFixed(2) + '%', true]
+      : null,
+  ]);
+  renderLines(
+    [
+      pp.type === 'limit' && { price: px, title: long ? 'Buy limit' : 'Sell limit', bad: !long },
+      usd > 0 && pp.lev > 1 && { price: liq, title: 'Liquidation', bad: true },
+    ].filter(Boolean),
+  );
   const go = $('ppGo'),
-    noFunds = terminalState.account && pp.st && hlEquity() === 0,
-    short = !$('ppReduce').checked && usd / pp.lev > avail + 1e-9;
-  go.className = 'cta ' + (ready() && !noFunds ? pp.side : '');
-  go.disabled = terminalState.busy || (ready() && !noFunds && (usd < 10 || (short && !dex)));
+    owner = terminalState.account,
+    noFunds = owner && pp.st && hlEquity() === 0,
+    short = owner && !$('ppReduce').checked && usd / pp.lev > avail + 1e-9,
+    need = Math.ceil(usd / pp.lev - avail + 1),
+    move = short && separate && main >= need;
+  const crosses = pp.type === 'limit' && usd > 0 && (long ? px > mid * 1.001 : px < mid * 0.999);
+  if (move) $('ppMvAmt').value = need;
+  go.disabled = terminalState.busy || (ready() && !noFunds && (usd < 10 || (short && !move)));
   go.textContent = terminalState.busy
-    ? 'Waiting…'
-    : !terminalState.account
+    ? 'Working'
+    : !owner
       ? 'Connect wallet'
       : noFunds
-        ? 'Deposit USDC to start trading'
+        ? 'Add USDC'
         : !ready()
-          ? 'Enable trading (one-time setup)'
-          : usd < 10
-            ? 'Minimum order is $10'
-            : short
-              ? dex
-                ? `Move USDC to ${dex} first (below)`
-                : 'Not enough margin'
-              : `${long ? 'Buy / Long' : 'Sell / Short'} ${r.n}`;
-  if (short && dex && ready()) go.disabled = true;
-  go.onclick = !terminalState.account
+          ? 'Enable trading'
+          : move
+            ? `Move ${need} USDC to ${dex}`
+            : `${long ? 'Buy / Long' : 'Sell / Short'} ${r.n}`;
+  go.onclick = !owner
     ? connect
     : noFunds
       ? () => openFunding(Funding.hyper())
       : !ready()
         ? enableTrading
-        : placeOrder;
-  $('ppFine').textContent =
-    `Fees: Hyperliquid ${(rate * 100).toFixed(4)}%${useBuilder() || (pp.builderOk && !ready()) ? ` + Vess ${BUILDER_MAX}` : ''}${dex ? ` (the ${dex} dex sets its own fee scale)` : ''}. ` +
-    'Your trading key can place orders but never withdraw.';
-  $('ppDep').hidden = !terminalState.account;
-  $('ppDepGo').disabled = terminalState.busy;
-  // HIP-3: separate margin per dex (unless the account is in unified mode)
-  const mv = $('ppMove');
-  mv.hidden = !terminalState.account || !dex || pp.unified;
-  if (!mv.hidden) {
-    $('ppMvTxt').innerHTML =
-      `<b style="color:var(--fg)">${esc(dex)} dex margin</b><br>HIP-3 markets keep their own USDC balance. Main account: <b class="num">${money(hlAvail(''))}</b> free · ${esc(dex)}: <b class="num">${money(avail)}</b> free. Moving is a free wallet signature.`;
-    if (!$('ppMvAmt').value && short) $('ppMvAmt').value = Math.ceil(usd / pp.lev - avail + 1);
-    $('ppMvTo').textContent = `Move to ${dex}`;
-    $('ppMvTo').disabled = $('ppMvBack').disabled = terminalState.busy;
-  }
+        : move
+          ? () => moveUsdc(true)
+          : placeOrder;
+  $('ppFine').textContent = !owner
+    ? ''
+    : noFunds
+      ? 'Trades use USDC in your Hyperliquid account.'
+      : !ready()
+        ? 'First trade needs one extra signature. Vess can then place orders, never withdraw.'
+        : move
+          ? `${dex} markets keep their own USDC. Moving it is free.`
+          : short
+            ? 'Not enough USDC.'
+            : usd > 0 && usd < 10
+              ? 'Minimum is $10.'
+              : crosses
+                ? 'This would fill right away.'
+                : '';
+  $('ppMvBack').hidden = !owner || !separate || !(avail >= 1) || move;
+  $('ppMvBack').textContent = `Move ${amount(avail)} USDC back to your main account`;
+  $('ppMvBack').disabled = terminalState.busy;
 }
+const amount = (n) => (n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
 
 function renderPoolTicket(r) {
   const p = r.pool,
-    V = VENUES[r.v],
     minLev = p.minLev || 1,
     maxLev = r.lev,
-    long = pp.side === 'long';
+    long = pp.side === 'long',
+    owner = terminalState.account;
   const lev = $('ppLev');
   lev.min = Math.ceil(minLev);
   lev.max = maxLev;
   pp.lev = Math.max(Math.ceil(minLev), Math.min(pp.lev, maxLev));
   lev.value = pp.lev;
-  lev.style.setProperty('--p', ((pp.lev - lev.min) / Math.max(1, maxLev - lev.min)) * 100 + '%');
-  $('ppLevX').textContent = $('ppLevChip').textContent = pp.lev + '×';
-  $('ppMode').textContent = 'Isolated';
-  $('ppLevLbl').textContent = 'Leverage · isolated';
-  document.querySelectorAll('#ppSide button').forEach((b) => b.classList.toggle('on', b.dataset.v === pp.side));
-  $('ppType').hidden = true;
-  $('ppPxF').hidden = true;
-  $('ppReduceW').hidden = true;
-  $('ppMove').hidden = true;
-  $('ppDep').hidden = true;
+  $('ppLevX').textContent = pp.lev + '×';
+  $('ppLevMax').textContent = 'Max ' + lev.max + '×';
+  $('ppType').hidden = $('ppPxF').hidden = $('ppReduceW').hidden = $('ppMvBack').hidden = true;
   $('ppSlipF').hidden = false;
-  document.querySelectorAll('#ppSlip button').forEach((b) => b.classList.toggle('on', +b.dataset.s === pp.pslip));
+  $('ppSlip').value = String(pp.pslip);
   const bal = pp.pool.usdc,
     usd = +$('ppSz').value || 0,
-    col = usd / pp.lev,
-    maxUsd = (bal || 0) * pp.lev;
-  $('ppAvailL').textContent = 'Wallet on Arbitrum';
-  $('ppAvail').textContent = terminalState.account
-    ? bal == null
-      ? '…'
-      : money(bal).replace('$', '') + ' USDC'
-    : '—';
-  $('ppAddFunds').hidden = false;
-  const mine = pp.pool.pos.filter((x) => x.v === r.v && x.n === r.n);
-  $('ppCurPos').innerHTML = mine.length
-    ? mine
-        .map((x) => `<span class="${x.long ? 'up' : 'dn'}">${x.long ? 'Long' : 'Short'} ${money(x.size)}</span>`)
-        .join(' · ')
-    : `0 ${esc(r.n)}`;
-  $('ppMaxSz').textContent = terminalState.account && bal != null ? `max ${money(maxUsd)}` : '';
-  const pr = $('ppPctR');
-  pr.value = maxUsd ? Math.min(100, Math.round((usd / maxUsd) * 100)) : 0;
-  pr.style.setProperty('--p', pr.value + '%');
+    col = usd / pp.lev;
+  $('ppAvailL').textContent = 'On Arbitrum you have';
+  $('ppAvail').textContent = owner && bal == null ? 'Checking' : amount(owner ? bal : 0) + ' USDC';
+  $('ppAddFunds').hidden = !owner;
   const fee = usd * entryRate(r),
     liq = long ? r.px * (1 - 0.9 / pp.lev) : r.px * (1 + 0.9 / pp.lev);
   const day = (usd * ((long ? r.fl : r.fs) || 0)) / 365;
-  $('ppSum').innerHTML = `
-    <div><dt title="Rough: before fees and funding">Liquidation price ≈</dt><dd>${usd ? fmtPx(liq) : '—'}</dd></div>
-    <div><dt>Position</dt><dd>${money(usd)} · ${(usd / r.px).toPrecision(4)} ${esc(r.n)}</dd></div>
-    <div><dt>Collateral (USDC)</dt><dd>${money(col)}</dd></div>
-    <div><dt>Open fee ≈</dt><dd>${money(fee)}</dd></div>
-    ${r.v === 'gmx' ? '<div><dt title="Paid in ETH with the order; GMX refunds what the keeper doesn\'t use">Keeper fee (mostly refunded)</dt><dd>~0.0002 ETH</dd></div>' : ''}
-    <div><dt title="Funding + borrow at today\'s rates">Holding cost / day</dt><dd class="${day > 0 ? 'dn' : 'up'}">${day > 0 ? '' : '+'}${money(Math.abs(day))}</dd></div>`;
+  putIn(col);
+  sum([
+    ['Liquidation price', usd ? '$' + fmtPx(liq) : '—', usd && 0.9 / pp.lev < 0.08],
+    ['Fee', usd ? cents(fee) : '—'],
+    ['Holding cost a day', usd ? (day < 0 ? '−' : '') + cents(Math.abs(day)) : '—'],
+  ]);
+  renderLines(usd > 0 ? [{ price: liq, title: 'Liquidation', bad: true }] : []);
   const go = $('ppGo'),
-    tooSmall = r.v === 'gtrade' && usd < p.minPos,
+    tooSmall = usd > 0 && r.v === 'gtrade' && usd < p.minPos,
     noBal = bal != null && col > bal + 1e-9,
     roomOut = r.v === 'gmx' && usd > (long ? p.liqL : p.liqS);
-  go.className = 'cta ' + (terminalState.account ? pp.side : '');
-  go.disabled = !!terminalState.account && (terminalState.busy || !usd || tooSmall || noBal || roomOut);
+  go.disabled = !!owner && (terminalState.busy || !usd || tooSmall || noBal || roomOut);
   go.textContent = terminalState.busy
-    ? 'Waiting…'
-    : !terminalState.account
+    ? 'Confirm in your wallet'
+    : !owner
       ? 'Connect wallet'
-      : !usd
-        ? 'Enter a size'
-        : tooSmall
-          ? `Minimum position is ${money(p.minPos)}`
-          : noBal
-            ? 'Not enough USDC on Arbitrum'
-            : roomOut
-              ? `Pool has room for ${fmtUsd(long ? p.liqL : p.liqS)}`
-              : `${long ? 'Long' : 'Short'} ${r.n} on ${V.name}`;
-  go.onclick = !terminalState.account ? connect : poolOrder;
-  $('ppFine').textContent =
-    `${V.name} on Arbitrum: one wallet confirmation (approve USDC + order${r.v === 'gmx' ? ' + keeper fee' : ''}), filled by a keeper at the oracle price within your ${(pp.pslip * 100).toFixed(1)}% slippage. No Vess fee.`;
+      : `${long ? 'Buy / Long' : 'Sell / Short'} ${r.n}`;
+  go.onclick = !owner ? connect : poolOrder;
+  $('ppFine').textContent = tooSmall
+    ? `Minimum is ${money(p.minPos)}.`
+    : roomOut
+      ? `The pool has room for ${fmtUsd(long ? p.liqL : p.liqS)}.`
+      : owner && noBal
+        ? 'Not enough USDC on Arbitrum.'
+        : r.v === 'gmx'
+          ? 'Fills in a few seconds. GMX also takes about 0.0002 ETH for gas and refunds what is left.'
+          : 'Fills in a few seconds.';
 }
 
 function renderExtTicket(r) {
   const V = VENUES[r.v],
     long = pp.side === 'long',
     rec = recommend(sibs(r).filter(canTrade), long, +$('ppSz').value, venueFees());
-  document.querySelectorAll('#ppSide button').forEach((b) => b.classList.toggle('on', b.dataset.v === pp.side));
-  $('ppExt').innerHTML = `<b style="color:var(--fg)">${esc(V.name)} is view-only in Vess</b>
-    <p class="muted">Live market data and order book from ${esc(V.name)}. Orders there need an account on their app.</p>
-    <a class="cta" href="${esc(V.url(r))}" target="_blank" rel="noopener">Trade ${esc(r.n)} on ${esc(V.name)} ↗</a>
-    ${rec ? `<button type="button" class="btn" id="ppExtRec">${long ? 'Long' : 'Short'} ${esc(r.s)} on ${esc(venueName(rec.row))}<br><small>${esc(costLabel(rec.fee))} estimated open fee</small></button>` : ''}`;
+  $('ppExt').innerHTML = `<p>${esc(V.name)} is view only in Vess.</p>
+    ${rec ? `<button type="button" class="go" id="ppExtRec">Trade on ${esc(venueName(rec.row))}</button>` : ''}
+    <a class="text" href="${esc(V.url(r))}" target="_blank" rel="noopener">Open ${esc(r.n)} on ${esc(V.name)}</a>`;
   if (rec) $('ppExtRec').onclick = () => pickRow(rec.row);
+  renderLines();
 }
 
+// Prices tick every second, so cells are updated in place. The open form has a row of its own and is never redrawn.
+const manageRow = document.createElement('tr'),
+  manageHost = document.createElement('td');
+manageHost.colSpan = 8;
+manageRow.className = 'manage-row';
+manageRow.append(manageHost);
+function drawRows(body, rows, head, managed) {
+  const current = [...body.children].filter((tr) => tr !== manageRow);
+  while (current.length > rows.length) current.pop().remove();
+  rows.forEach((cells, i) => {
+    let tr = current[i];
+    if (!tr) {
+      tr = document.createElement('tr');
+      current.push(tr);
+      body.append(tr);
+    }
+    if (tr.children.length !== cells.length) tr.replaceChildren(...cells.map(() => document.createElement('td')));
+    cells.forEach((html, n) => {
+      const td = tr.children[n];
+      td.dataset.h = head[n];
+      if (td.html !== String(html)) td.innerHTML = td.html = String(html);
+    });
+  });
+  if (managed < 0) manageRow.remove();
+  else if (current[managed].nextSibling !== manageRow) current[managed].after(manageRow);
+}
 function renderPositions2() {
   const pos = hlPositions(),
     avail = hlAvail(''),
@@ -1512,110 +1638,161 @@ function renderPositions2() {
   if (ordersDelayed && pp.tab === 'ord') notices.push('Open orders delayed. Retrying…');
   $('ppSync').hidden = !terminalState.account || !notices.length;
   $('ppSync').textContent = notices.join(' ');
-  const names = { pos: 'Positions', ord: 'Open orders', hist: 'Trade history' };
-  const counts = {
-    pos: pos.length + pools.length || (loading || delayed.length || poolErrors.length ? null : 0),
-    ord: pp.orders.length + pend.length || (loadingOrders || ordersDelayed ? null : 0),
-    hist: null,
-  };
+  const names = { pos: 'Your positions', ord: 'Open orders', hist: 'Trade history' };
+  const counts = { pos: pos.length + pools.length, ord: pp.orders.length + pend.length, hist: 0 };
+  press('#ppTabs', (b) => b.dataset.t === pp.tab);
   document.querySelectorAll('#ppTabs button').forEach((b) => {
-    b.classList.toggle('on', b.dataset.t === pp.tab);
-    b.textContent =
-      names[b.dataset.t] +
-      (counts[b.dataset.t] != null && terminalState.account ? ` (${counts[b.dataset.t]})` : '');
+    const n = terminalState.account ? counts[b.dataset.t] : 0;
+    b.textContent = names[b.dataset.t] + (n ? ` (${n})` : '');
   });
-  $('ppEq').textContent = pp.st
-    ? `Hyperliquid equity ${money(hlEquity())} · Available ${money(avail)}${pp.pool.usdc != null ? ` · Arbitrum wallet ${money(pp.pool.usdc)} USDC` : ''}`
-    : '';
-  const empty = (t, cta) =>
-    `<tr><td colspan="8" class="empty" style="text-align:center"><b style="color:var(--fg)">${t}</b>${cta ? `<br><span class="muted">${cta}</span>` : ''}</td></tr>`;
-  const vt = (v, dex) =>
-    `<span class="vtag sm">${esc(v === 'hl' ? (dex ? 'HL·' + dex : 'Hyperliquid') : VENUES[v].name)}</span>`;
+  $('ppEq').hidden = !terminalState.account || !pp.st;
+  $('ppEqT').textContent = amount(hlAvail('')) + ' USDC free on Hyperliquid';
+  const on = (v, dex) => (v === 'hl' ? 'Hyperliquid' + (dex ? ', ' + dex : '') : VENUES[v].name);
+  const price = (x) => (x > 0 ? '$' + fmtPx(x) : '—');
+  const gain = (usd, part) =>
+    `<span class="${usd < 0 ? 'dn' : 'up'}">${usd < 0 ? '−' : '+'}${cents(Math.abs(usd))}${part == null ? '' : ` (${part < 0 ? '−' : '+'}${(Math.abs(part) * 100).toFixed(1)}%)`}</span>`;
+  const exitsText = ({ tp, sl }) =>
+    tp || sl
+      ? `<small>${[tp && 'Profit at ' + price(tp), sl && 'Stop at ' + price(sl)].filter(Boolean).join('<br>')}</small>`
+      : '';
+  const coin = (c) => (c.includes(':') ? [c.split(':')[1], c.split(':')[0]] : [c, '']);
+  const name = (n, small, id) =>
+    `<span class="with-icon">${marketIcon(esc(n), id ? [{ v: 'hl', id }] : aggRows().filter((x) => x.n === n))}<span><b>${esc(n)}</b><small>${esc(small)}</small></span></span>`;
+  const off = (locked) => (terminalState.busy || locked ? 'disabled' : '');
+  let head,
+    rows = [],
+    none;
   if (pp.tab === 'pos') {
-    $('ppHead').innerHTML =
-      `<tr><th>Market</th><th class="r">Size</th><th class="r hide-sm">Entry</th><th class="r hide-sm">Mark</th><th class="r">PnL (ROE)</th><th class="r hide-sm hide-md">Liq. price</th><th class="r hide-sm hide-md">Margin</th><th></th></tr>`;
-    const hlRows = pos.map((p, i) => {
-      const long = +p.szi > 0,
-        mk = market(p.coin),
-        pnl = +p.unrealizedPnl,
-        dex = p.coin.includes(':') ? p.coin.split(':')[0] : '';
-      return `<tr><td><b>${esc(dex ? p.coin.split(':')[1] : p.coin)}</b> <span class="side-tag ${long ? 'long' : 'short'}">${long ? 'LONG' : 'SHORT'} ${p.leverage.value}×</span> ${vt('hl', dex)}</td>
-        <td class="r num">${esc(p.szi.replace('-', ''))}<br><small class="muted">${money(+p.positionValue)}</small></td>
-        <td class="r num hide-sm">${fmtPx(+p.entryPx)}</td><td class="r num hide-sm">${fmtPx(mk ? +mk.markPx : NaN)}</td>
-        <td class="r num ${pnl >= 0 ? 'up' : 'dn'}">${sgn(pnl, money)}<br><small>${sgn(+p.returnOnEquity, pct)}</small></td>
-        <td class="r num hide-sm hide-md">${p.liquidationPx ? fmtPx(+p.liquidationPx) : '—'}</td><td class="r num hide-sm hide-md">${money(+p.marginUsed)}</td>
-        <td class="r"><button class="btn btn-sm" data-cp="${i}" ${terminalState.busy || !ready() ? 'disabled' : ''}>Close</button></td></tr>`;
-    });
-    const poolRows = pools.map(
-      (
-        p,
-        i,
-      ) => `<tr><td><b>${esc(p.n)}</b> <span class="side-tag ${p.long ? 'long' : 'short'}">${p.long ? 'LONG' : 'SHORT'}${p.lev ? ' ' + p.lev.toFixed(1) + '×' : ''}</span> ${vt(p.v)}</td>
-        <td class="r num">${money(p.size)}</td><td class="r num hide-sm">${fmtPx(p.entry)}</td><td class="r num hide-sm">${fmtPx(p.px)}</td>
-        <td class="r num ${p.pnl >= 0 ? 'up' : 'dn'}">${sgn(p.pnl, money)}<br><small class="muted">before fees</small></td><td class="r num hide-sm hide-md">—</td>
-        <td class="r num hide-sm hide-md">${p.col != null ? money(p.col) + (p.colSym && p.colSym !== 'USDC' ? ' ' + p.colSym : '') : '—'}</td>
-        <td class="r"><button class="btn btn-sm" data-cl="${i}" ${terminalState.busy ? 'disabled' : ''}>Close</button></td></tr>`,
-    );
-    $('ppRows').innerHTML = !terminalState.account
-      ? empty('Connect your wallet', 'to see your positions on Hyperliquid, GMX and gTrade.')
-      : hlRows.length || poolRows.length
-        ? [...hlRows, ...poolRows].join('')
-        : delayed.length
-          ? empty('Waiting for Hyperliquid…')
-          : loading
-            ? empty('Loading positions…')
-            : poolErrors.length
-              ? empty('Waiting for venue updates…')
-              : empty('No positions open', 'Open a long or short to start trading.');
-    document.querySelectorAll('button[data-cp]').forEach((b) => (b.onclick = () => closePerp(pos[+b.dataset.cp])));
-    document
-      .querySelectorAll('button[data-cl]')
-      .forEach((b) => (b.onclick = () => poolClose(pools[+b.dataset.cl])));
-  } else if (pp.tab === 'ord') {
-    $('ppHead').innerHTML =
-      `<tr><th>Market</th><th>Side</th><th class="r">Price</th><th class="r">Size</th><th class="r hide-sm">Value</th><th class="hide-sm">Type</th><th></th><th></th></tr>`;
-    const rows = [
-      ...pp.orders.map(
-        (o, i) => `<tr>
-        <td><b>${esc(o.coin)}</b> ${vt('hl')}</td><td><span class="side-tag ${o.side === 'B' ? 'long' : 'short'}">${o.side === 'B' ? 'BUY' : 'SELL'}</span></td>
-        <td class="r num">${fmtPx(+o.limitPx)}</td><td class="r num">${esc(o.sz)}</td><td class="r num hide-sm">${money(+o.sz * +o.limitPx)}</td>
-        <td class="hide-sm">${esc(o.orderType || 'Limit')}${o.reduceOnly ? ' · reduce' : ''}</td><td></td>
-        <td class="r"><button class="btn btn-sm" data-co="${i}" ${terminalState.busy || !ready() ? 'disabled' : ''}>Cancel</button></td></tr>`,
-      ),
-      ...pend.map(
-        (
-          o,
-        ) => `<tr><td><b>${esc(o.n)}</b> ${vt(o.v)}</td><td><span class="side-tag ${o.long ? 'long' : 'short'}">${o.open ? 'OPEN' : 'CLOSE'} ${o.long ? 'LONG' : 'SHORT'}</span></td>
-        <td class="r num">market</td><td class="r num">${money(o.size)}</td><td class="r num hide-sm">${money(o.size)}</td><td class="hide-sm">Waiting for keeper</td><td></td><td></td></tr>`,
-      ),
+    head = ['Market', 'Size', 'Entry', 'Mark', 'Liq. price', 'Margin', 'Profit', ''];
+    rows = [
+      ...pos.map((p, i) => {
+        const [n, dex] = coin(p.coin);
+        return [
+          name(n, `${+p.szi > 0 ? 'Long' : 'Short'} ${p.leverage.value}×, ${on('hl', dex)}`, p.coin),
+          esc(p.szi.replace('-', '')) + ' ' + esc(n),
+          price(+p.entryPx),
+          price(+(market(p.coin)?.markPx || 0)),
+          price(+p.liquidationPx) + exitsText(exitsOf(p.coin)),
+          money(+p.marginUsed),
+          gain(+p.unrealizedPnl, +p.returnOnEquity),
+          `<button class="text" data-add="${i}">Add</button><button class="text" data-ed="${i}" aria-expanded="${pp.managing === p.coin}">Edit</button><button class="text" data-cp="${i}" ${off()}>Close</button>`,
+        ];
+      }),
+      ...pools.map((p, i) => [
+        name(p.n, `${p.long ? 'Long' : 'Short'}${p.lev ? ' ' + p.lev.toFixed(1) + '×' : ''}, ${on(p.v)}`),
+        money(p.size),
+        price(p.entry),
+        price(p.px),
+        '—',
+        p.col != null ? money(p.col) + (p.colSym && p.colSym !== 'USDC' ? ' ' + esc(p.colSym) : '') : '—',
+        gain(p.pnl),
+        `<button class="text" data-cl="${i}" ${off()}>Close</button>`,
+      ]),
     ];
-    $('ppRows').innerHTML = !terminalState.account
-      ? empty('Connect your wallet', 'to see open orders.')
-      : rows.join('') || empty(loadingOrders || ordersDelayed ? 'Loading open orders…' : 'No open orders');
-    document
-      .querySelectorAll('button[data-co]')
-      .forEach((b) => (b.onclick = () => cancelOrder(pp.orders[+b.dataset.co])));
+    none = delayed.length || poolErrors.length ? '' : loading ? 'Loading positions.' : 'No open positions.';
+  } else if (pp.tab === 'ord') {
+    head = ['Market', 'Size', 'Price', 'Mark', 'Type', 'Value', ''];
+    rows = [
+      ...pp.orders.map((o, i) => {
+        const [n, dex] = coin(o.coin);
+        return [
+          name(n, `${o.side === 'B' ? 'Buy' : 'Sell'}, ${on('hl', dex)}`, o.coin),
+          esc(o.sz) + ' ' + esc(n),
+          price(+o.limitPx),
+          price(+(market(o.coin)?.markPx || 0)),
+          esc(o.orderType || 'Limit') + (o.reduceOnly ? ', reduce only' : ''),
+          money(+o.sz * +o.limitPx),
+          `<button class="text" data-co="${i}" ${off()}>Cancel</button>`,
+        ];
+      }),
+      ...pend.map((o) => [
+        name(o.n, `${o.open ? 'Open' : 'Close'} ${o.long ? 'long' : 'short'}, ${on(o.v)}`),
+        money(o.size),
+        'Market',
+        '—',
+        'Filling',
+        money(o.size),
+        '',
+      ]),
+    ];
+    none = loadingOrders || ordersDelayed ? 'Loading orders.' : 'No open orders.';
   } else {
-    $('ppHead').innerHTML =
-      `<tr><th>Time</th><th>Market</th><th>Side</th><th class="r">Price</th><th class="r">Size</th><th class="r hide-sm">Fee</th><th class="r hide-sm">Closed PnL</th><th></th></tr>`;
-    $('ppRows').innerHTML = !terminalState.account
-      ? empty('Connect your wallet', 'to see your trades.')
-      : !pp.fills.length
-        ? empty('No Hyperliquid trades yet')
-        : pp.fills
-            .map(
-              (t) => `<tr>
-        <td class="num">${new Date(t.time).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })}</td><td><b>${esc(t.coin)}</b></td>
-        <td><span class="side-tag ${t.side === 'B' ? 'long' : 'short'}">${esc(t.dir || (t.side === 'B' ? 'Buy' : 'Sell'))}</span></td>
-        <td class="r num">${fmtPx(+t.px)}</td><td class="r num">${esc(t.sz)}</td><td class="r num hide-sm">${money(+t.fee)}</td>
-        <td class="r num hide-sm ${+t.closedPnl >= 0 ? 'up' : 'dn'}">${+t.closedPnl ? sgn(+t.closedPnl, money) : '—'}</td><td></td></tr>`,
-            )
-            .join('');
+    head = ['Market', 'Size', 'Price', 'Time', 'Fee', 'Profit'];
+    rows = pp.fills.map((t) => {
+      const [n] = coin(t.coin);
+      return [
+        name(n, t.dir || (t.side === 'B' ? 'Buy' : 'Sell'), t.coin),
+        esc(t.sz) + ' ' + esc(n),
+        price(+t.px),
+        new Date(t.time).toLocaleString('en-GB', {
+          day: 'numeric',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+        cents(+t.fee),
+        +t.closedPnl ? gain(+t.closedPnl) : '—',
+      ];
+    });
+    none = 'No Hyperliquid trades yet.';
   }
+  const empty = !terminalState.account || !rows.length;
+  $('ppNone').hidden = !empty;
+  $('ppNone').textContent = terminalState.account ? none : 'Connect your wallet to see your positions.';
+  $('ppTable').hidden = empty;
+  $('ppTable').dataset.tab = pp.tab;
+  $('ppHead').innerHTML = `<tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr>`;
+  const managed = pp.tab === 'pos' ? pos.findIndex((p) => p.coin === pp.managing) : -1;
+  drawRows($('ppRows'), empty ? [] : rows, head, managed);
+  if (managed < 0) {
+    if (pp.tab === 'pos' && !loading) pp.managing = null;
+    perpManageStore.set(null);
+  } else {
+    const p = pos[managed];
+    perpManageStore.set({
+      host: manageHost,
+      coin: p.coin,
+      name: coin(p.coin)[0],
+      long: +p.szi > 0,
+      size: Math.abs(+p.szi),
+      mark: +(market(p.coin)?.markPx || 0) || +p.positionValue / Math.abs(+p.szi),
+      entry: +p.entryPx,
+      liquidation: +p.liquidationPx || 0,
+      exits: exitsOf(p.coin),
+      isolated: p.leverage.type === 'isolated',
+      free: hlAvail(p.coin.includes(':') ? p.coin.split(':')[0] : ''),
+      busy: terminalState.busy,
+      act: {
+        exits: (tp, sl) => withTrading(() => setExits(p, tp, sl)),
+        part: (share) => withTrading(() => closePerp(p, share)),
+        margin: (usd) => withTrading(() => addMargin(p, usd)),
+      },
+    });
+  }
+  const bind = (key, act) =>
+    document.querySelectorAll(`#ppRows [data-${key}]`).forEach((b) => (b.onclick = () => act(+b.dataset[key])));
+  bind('cp', (i) => withTrading(() => closePerp(pos[i])));
+  bind('ed', (i) => {
+    pp.managing = pp.managing === pos[i].coin ? null : pos[i].coin;
+    renderPositions2();
+  });
+  bind('cl', (i) => poolClose(pools[i]));
+  bind('co', (i) => {
+    const order = pp.orders[i];
+    withTrading(() => cancelOrder(order));
+  });
+  // "Add" opens the ticket on the same market, side and leverage.
+  bind('add', (i) => {
+    const p = pos[i],
+      row = rowOf('hl', p.coin) || { v: 'hl', id: p.coin };
+    pp.side = +p.szi > 0 ? 'long' : 'short';
+    pp.lev = p.leverage.value;
+    pickRow(row);
+    $('ppSz').focus();
+  });
 }
 
 // ---------- market picker: every venue, grouped by asset, sortable ----------
-const SUBS = { all: 'All', equities: 'Equities', commodities: 'Commodities', indices: 'Indices', fx: 'FX' };
 function pickList() {
   const P = pp.pick,
     query = P.q.trim().toUpperCase(),
@@ -1624,51 +1801,32 @@ function pickList() {
   const size = +$('ppSz').value,
     fees = venueFees();
   let rows = aggRows();
-  if (P.venue !== 'all') rows = rows.filter((r) => r.v === P.venue);
-  if (P.tab === 'crypto') rows = rows.filter((r) => r.c === 'crypto');
-  else if (P.tab === 'tradfi') rows = rows.filter((r) => r.c !== 'crypto');
-  else if (P.tab === 'fav') rows = rows.filter((r) => pp.favs.has(r.s));
-  if (P.tab !== 'crypto' && P.sub !== 'all') rows = rows.filter((r) => r.c === P.sub);
+  if (P.kind === 'fav') rows = rows.filter((r) => pp.favs.has(r.s));
+  else if (P.kind !== 'all') rows = rows.filter((r) => r.c === P.kind);
   if (q) rows = rows.filter((r) => r.s.includes(q) || r.n.toUpperCase().includes(q));
-  let list;
-  if (P.venue === 'all') {
-    // one line per asset across venues
-    const g = new Map();
-    for (const r of rows) (g.get(r.s) || g.set(r.s, []).get(r.s)).push(r);
-    list = [...g].map(([s, rs]) => {
-      const deep = rs.reduce((a, b) => (depthOf(b, long) > depthOf(a, long) ? b : a)),
-        rec = recommend(rs, long, size, fees);
-      const pick = rec?.row || deep,
-        sum = (k) => (rs.some((r) => r[k] != null) ? rs.reduce((a, r) => a + (r[k] || 0), 0) : null);
-      return {
-        s,
-        n: deep.n,
-        c: deep.c,
-        rows: rs,
-        row: pick,
-        px: pick.px,
-        ch: pick.ch,
-        vol: sum('vol'),
-        oi: sum('oi'),
-        f: long ? pick.fl : pick.fs,
-        lev: Math.max(...rs.map((r) => r.lev || 0)) || null,
-        rec,
-      };
-    });
-  } else
-    list = rows.map((r) => ({
-      s: r.s,
-      n: r.n,
-      c: r.c,
-      rows: [r],
-      row: r,
-      px: r.px,
-      ch: r.ch,
-      vol: r.vol,
-      oi: r.oi,
-      f: long ? r.fl : r.fs,
-      lev: r.lev,
-    }));
+  // one line per asset across venues
+  const g = new Map();
+  for (const r of rows) (g.get(r.s) || g.set(r.s, []).get(r.s)).push(r);
+  const list = [...g].map(([s, rs]) => {
+    const deep = rs.reduce((a, b) => (depthOf(b, long) > depthOf(a, long) ? b : a)),
+      rec = recommend(rs, long, size, fees);
+    const pick = rec?.row || deep,
+      sum = (k) => (rs.some((r) => r[k] != null) ? rs.reduce((a, r) => a + (r[k] || 0), 0) : null);
+    return {
+      s,
+      n: deep.n,
+      c: deep.c,
+      rows: rs,
+      row: pick,
+      px: pick.px,
+      ch: pick.ch,
+      vol: sum('vol'),
+      oi: sum('oi'),
+      f: long ? pick.fl : pick.fs,
+      lev: Math.max(...rs.map((r) => r.lev || 0)) || null,
+      rec,
+    };
+  });
   const k = P.sort,
     d = P.dir,
     val = (x) => (k === 'name' ? x.s : x[k]);
@@ -1681,61 +1839,54 @@ function pickList() {
   });
 }
 function renderPicker() {
-  const P = pp.pick,
-    long = pp.side === 'long';
-  document.querySelectorAll('#ppPkTabs button').forEach((b) => b.classList.toggle('on', b.dataset.t === P.tab));
-  $('ppPkSubs').hidden = P.tab === 'crypto' || P.tab === 'fav';
-  $('ppPkSubs').innerHTML = Object.entries(SUBS)
-    .map(([k, v]) => `<button type="button" data-sub="${k}" class="${P.sub === k ? 'on' : ''}">${v}</button>`)
-    .join('');
-  $('ppPkVen').innerHTML = [['all', 'All venues'], ...Object.entries(VENUES).map(([k, v]) => [k, v.name])]
-    .map(([k, v]) => `<button type="button" data-ven="${k}" class="${P.venue === k ? 'on' : ''}">${v}</button>`)
-    .join('');
-  const col = (k, t, cls = '') =>
-    `<button type="button" class="${cls} ${P.sort === k ? 'on' : ''}" data-sort="${k}">${t}${P.sort === k ? (P.dir < 0 ? ' ↓' : ' ↑') : ''}</button>`;
-  $('ppPkHead').innerHTML =
-    `<span></span>${col('name', 'Asset', 'l')}${col('px', 'Price')}${col('ch', '24h change', 'hide-sm')}${col('vol', '24h volume', 'hide-sm')}${col('oi', 'Open interest', 'hide-md')}${col('f', `Funding · ${long ? 'long' : 'short'} / yr`)}<span class="l hide-sm">${P.venue === 'all' ? 'Best venue' : 'Venue'}</span>`;
+  const P = pp.pick;
+  press('#ppPkTabs', (b) => b.dataset.f === P.kind);
+  const col = (k, t) =>
+    `<button type="button" data-sort="${k}" aria-pressed="${P.sort === k}">${t}${P.sort === k ? (P.dir < 0 ? ' ↓' : ' ↑') : ''}</button>`;
+  $('ppPkHead').innerHTML = col('name', 'Market') + col('px', 'Price') + col('ch', '24h') + col('vol', 'Volume');
   if (!pp.agg) {
-    $('ppPkRows').innerHTML = '<p class="muted" style="padding:16px">Loading markets from 6 venues…</p>';
+    $('ppPkRows').innerHTML = '<p>Loading markets.</p>';
     return;
   }
   const list = pickList();
+  // Hyperliquid prices stream here, so they are fresher than the list from the server.
+  for (const x of list) {
+    const live = isHl(x.row) && market(x.row.id);
+    if (live) Object.assign(x, { px: midOf(live), ch: +live.markPx / +live.prevDayPx - 1 });
+  }
   pp.pickList = list;
   P.i = Math.min(P.i, Math.max(0, list.length - 1));
-  const shown = list.slice(0, 250),
-    sel = selRow();
+  const sel = selRow();
   $('ppPkRows').innerHTML =
-    shown
-      .map((x, i) => {
-        const r = x.row,
-          tags =
-            P.venue === 'all'
-              ? `<span class="pk-n">${x.rows.length} venue${x.rows.length > 1 ? 's' : ''}</span>`
-              : '';
-        return `<div class="pk-row ${i === P.i ? 'kb' : ''} ${sel && sel.s === x.s ? 'cur' : ''}" role="option" data-i="${i}">
-      <button type="button" class="star ${pp.favs.has(x.s) ? 'on' : ''}" data-fav="${esc(x.s)}" aria-label="Favourite ${esc(x.s)}">★</button>
-      <span class="l asset">${img(coinIcon(isHl(r) ? r.id : x.s), '', x.s)}<b>${esc(x.n)}</b><span class="tg">PERP</span>${x.lev ? `<span class="tg">${x.lev}×</span>` : ''}${x.c !== 'crypto' ? `<span class="tg tf">${esc(SUBS[x.c] || x.c)}</span>` : ''}${tags}</span>
-      <span class="num">$${fmtPx(x.px)}</span>
-      <span class="num hide-sm ${x.ch == null ? 'muted' : x.ch >= 0 ? 'up' : 'dn'}">${x.ch == null ? '—' : (x.ch >= 0 ? '↑ ' : '↓ ') + (Math.abs(x.ch) * 100).toFixed(2) + '%'}</span>
-      <span class="num hide-sm">${x.vol == null ? '—' : fmtUsd(x.vol)}</span><span class="num hide-md">${x.oi == null ? '—' : fmtUsd(x.oi)}</span>
-      <span class="num ${x.f == null ? 'muted' : x.f > 0 ? 'dn' : 'up'}">${yr(x.f)}</span>
-      <span class="l hide-sm ven">${esc(venueName(r))}${canTrade(r) ? '' : ' ↗'}${x.rec && P.venue === 'all' ? ' <span class="star on">★</span>' : ''}</span></div>`;
-      })
-      .join('') || '<p class="muted" style="padding:16px">No market matches.</p>';
-  $('ppPkCount').textContent =
-    `${list.length} ${P.venue === 'all' ? 'assets' : 'markets'}${list.length > 250 ? ' · showing 250, search to narrow' : ''} · ${aggRows().length} markets · 3 in-app venues, 3 external`;
-  if (pp.agg.errors && Object.keys(pp.agg.errors).length)
-    $('ppPkCount').textContent += ` · unavailable now: ${Object.keys(pp.agg.errors)
-      .map((v) => VENUES[v]?.name || v)
-      .join(', ')}`;
+    list
+      .slice(0, 250)
+      .map(
+        (
+          x,
+          i,
+        ) => `<div class="t-row ${P.keys && i === P.i ? 'kb' : ''}" role="option" aria-selected="${sel?.s === x.s}" data-i="${i}"><span><button type="button" class="t-star" data-fav="${esc(x.s)}" aria-pressed="${pp.favs.has(x.s)}" aria-label="Favourite ${esc(x.s)}">★</button>${marketIcon(esc(x.s), x.rows)}<b>${esc(x.n)}</b></span>
+      <span>$${fmtPx(x.px)}</span><span class="${x.ch < 0 ? 'dn' : 'up'}">${x.ch == null ? '—' : (x.ch < 0 ? '−' : '+') + (Math.abs(x.ch) * 100).toFixed(2) + '%'}</span><span>${fmtUsd(x.vol)}</span></div>`,
+      )
+      .join('') || '<p>No market matches.</p>';
   $('ppPkRows').querySelector('.kb')?.scrollIntoView({ block: 'nearest' });
 }
+// One dropdown at a time. They float over the page and close on Escape or a click elsewhere.
+const DROPS = [
+  ['ppDD', 'ppPickBtn', 'ppPick'],
+  ['ppVenueDD', 'ppVenueBtn', 'ppVenuePop'],
+  ['ppIndDD', 'ppIndBtn', 'ppInd'],
+];
+function openDrop(panel) {
+  for (const [, button, id] of DROPS) {
+    $(id).hidden = id !== panel;
+    $(button).setAttribute('aria-expanded', id === panel);
+  }
+}
 function openPicker(open = $('ppPick').hidden) {
-  $('ppPick').hidden = !open;
-  $('ppDD').classList.toggle('open', open);
-  $('ppPickBtn').setAttribute('aria-expanded', open);
+  openDrop(open ? 'ppPick' : null);
   if (open) {
     pp.pick.i = 0;
+    pp.pick.keys = false;
     renderPicker();
     $('ppSearch').focus();
     if (!pp.agg)
@@ -1762,10 +1913,34 @@ function pickAt(i) {
 
 // ---------- wiring ----------
 $('ppPickBtn').onclick = () => openPicker();
-$('ppPkClose').onclick = () => openPicker(false);
+$('ppVenueBtn').onclick = () => openDrop($('ppVenuePop').hidden ? 'ppVenuePop' : null);
+$('ppIndBtn').onclick = () => {
+  renderTools();
+  openDrop($('ppInd').hidden ? 'ppInd' : null);
+};
+$('ppInd').onchange = (e) => {
+  pp.ind = { ...pp.ind, [e.target.dataset.ind]: e.target.checked };
+  store('pp-ind', pp.ind);
+  tools?.show(pp.ind);
+};
+$('ppDraw').onclick = () => {
+  if (!tools) return;
+  if (tools.drawing) tools.stopDrawing();
+  else if (tools.drawn) tools.clear();
+  else tools.startDrawing();
+  renderTools();
+};
+$('ppWide').onclick = () => {
+  const wide = $('perpsView').classList.toggle('wide'),
+    label = wide ? 'Show order book' : 'Bigger chart';
+  $('ppWide').setAttribute('aria-pressed', wide);
+  $('ppWide').title = label;
+  $('ppWide').setAttribute('aria-label', label);
+};
 $('ppSearch').oninput = (e) => {
   pp.pick.q = e.target.value;
   pp.pick.i = 0;
+  pp.pick.keys = !!pp.pick.q;
   renderPicker();
 };
 $('ppPick').onclick = (e) => {
@@ -1773,27 +1948,12 @@ $('ppPick').onclick = (e) => {
   if (f) {
     const s = f.dataset.fav;
     pp.favs.has(s) ? pp.favs.delete(s) : pp.favs.add(s);
-    try {
-      localStorage.setItem('pp-favs', JSON.stringify([...pp.favs]));
-    } catch {}
+    store('pp-favs', [...pp.favs]);
     return renderPicker();
   }
-  const t = e.target.closest('[data-t]');
-  if (t) {
-    pp.pick.tab = t.dataset.t;
-    pp.pick.sub = 'all';
-    pp.pick.i = 0;
-    return renderPicker();
-  }
-  const sb = e.target.closest('[data-sub]');
-  if (sb) {
-    pp.pick.sub = sb.dataset.sub;
-    pp.pick.i = 0;
-    return renderPicker();
-  }
-  const v = e.target.closest('[data-ven]');
-  if (v) {
-    pp.pick.venue = v.dataset.ven;
+  const kind = e.target.closest('[data-f]');
+  if (kind) {
+    pp.pick.kind = kind.dataset.f;
     pp.pick.i = 0;
     return renderPicker();
   }
@@ -1816,6 +1976,7 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     return openPicker(true);
   }
+  if (e.key === 'Escape' && !open) return openDrop(null);
   if (!open) return;
   if (e.key === 'Escape') {
     e.preventDefault();
@@ -1823,22 +1984,29 @@ document.addEventListener('keydown', (e) => {
     $('ppPickBtn').focus();
   } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
+    // The first arrow starts from the market that is open now.
+    if (!pp.pick.keys) pp.pick.i = pp.pickList?.findIndex((x) => x.s === selRow()?.s) ?? 0;
+    pp.pick.keys = true;
     pp.pick.i = Math.max(
       0,
       Math.min((pp.pickList?.length || 1) - 1, Math.min(249, pp.pick.i + (e.key === 'ArrowDown' ? 1 : -1))),
     );
     renderPicker();
-  } else if (e.key === 'Enter') {
+  } else if (e.key === 'Enter' && pp.pick.keys) {
     e.preventDefault();
     pickAt(pp.pick.i);
   }
 });
 document.addEventListener('click', (e) => {
-  if (!$('ppPick').hidden && !$('ppPick').contains(e.target) && !$('ppDD').contains(e.target)) openPicker(false);
+  // A click that redrew its own list is no longer in the page, so ask for the path it took.
+  for (const [box, , id] of DROPS) if (!$(id).hidden && !e.composedPath().includes($(box))) openDrop(null);
 });
 $('ppVenues').onclick = (e) => {
   const b = e.target.closest('[data-v]');
-  if (b) pickRow(rowOf(b.dataset.v, b.dataset.id));
+  if (b) {
+    openDrop(null);
+    pickRow(rowOf(b.dataset.v, b.dataset.id));
+  }
 };
 document.querySelectorAll('#ppSide button').forEach(
   (b) =>
@@ -1857,18 +2025,16 @@ document.querySelectorAll('#ppType button').forEach(
       renderTicket();
     }),
 );
-document.querySelectorAll('#ppSlip button').forEach(
-  (b) =>
-    (b.onclick = () => {
-      pp.pslip = +b.dataset.s;
-      renderTicket();
-    }),
-);
+$('ppSlip').onchange = (e) => {
+  pp.pslip = +e.target.value;
+  renderTicket();
+};
+press('#ppTf', (b) => b.dataset.tf === pp.tf);
 document.querySelectorAll('#ppTf button').forEach(
   (b) =>
     (b.onclick = () => {
       pp.tf = b.dataset.tf;
-      document.querySelectorAll('#ppTf button').forEach((x) => x.classList.toggle('on', x === b));
+      press('#ppTf', (x) => x === b);
       renderPerps();
     }),
 );
@@ -1903,35 +2069,31 @@ $('ppLev').oninput = (e) => {
   pp.lev = +e.target.value;
   renderTicket();
 };
-$('ppLevChip').onclick = () => $('ppLev').focus();
 function sizeChanged() {
   const row = selRow();
   if (row) renderVenueCosts(row);
   renderTicket();
 }
-$('ppSz').oninput = sizeChanged;
-$('ppPx').oninput = $('ppReduce').onchange = () => renderTicket();
-const maxNow = () => (isPool(selRow()) ? pp.pool.usdc || 0 : hlAvail());
-$('ppPctR').oninput = (e) => {
-  $('ppSz').value = Math.floor((maxNow() * pp.lev * +e.target.value) / 100);
+$('ppSz').oninput = () => {
+  sizeTouched = $('ppSz').value !== '';
   sizeChanged();
 };
-document.querySelectorAll('#ppPct button').forEach(
-  (b) =>
-    (b.onclick = () => {
-      $('ppSz').value = Math.floor((maxNow() * pp.lev * +b.dataset.p) / 100);
-      sizeChanged();
-    }),
-);
+$('ppPx').oninput = $('ppReduce').onchange = () => renderTicket();
+const maxNow = () => (isPool(selRow()) ? pp.pool.usdc || 0 : hlAvail(curDex()));
+$('ppQuick').onclick = (e) => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  writeSize(b.dataset.usd || Math.floor(maxNow() * pp.lev * +b.dataset.p), true);
+  sizeChanged();
+};
 $('ppAddFunds').onclick = () => {
   const r = selRow();
-  if (isHl(r)) openFunding(Funding.hyper(), $('ppDepAmt').value);
+  if (isHl(r)) openFunding(Funding.hyper());
   else if (isPool(r)) openFunding(Funding.wallet(VENUES[r.v].name + ' collateral', 42161, Funding.arb));
 };
-$('ppCross').onclick = () => openFunding(Funding.hyper(), $('ppDepAmt').value);
-$('ppDepGo').onclick = depositHL;
-$('ppMvTo').onclick = () => moveUsdc(true);
-$('ppMvBack').onclick = () => moveUsdc(false);
-document.querySelectorAll('.side-nav a').forEach((a) => (a.title = a.textContent.trim())); // tooltips for the icon rail
+$('ppMvBack').onclick = () => {
+  $('ppMvAmt').value = Math.floor(hlAvail(curDex()) * 100) / 100;
+  moveUsdc(false);
+};
 
 export { pp, renderPerps, loadUser, isPool, selRow, loadPools, loadAgg, fmtPx, tick, HL_BRIDGE };

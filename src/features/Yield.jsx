@@ -1,56 +1,19 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import { Modes } from '../components/ui.jsx';
 import { accountStore } from '../terminal/stores.js';
-import { Explore, MarketDetail, DerivePositions } from './yield/Markets.jsx';
-import { Stats } from './yield/Stats.jsx';
-import { Vaults, VaultDetail, Holding } from './yield/Vaults.jsx';
-import '../styles/yield.css';
+import Markets from './yield/Markets.jsx';
+import Stats from './yield/Stats.jsx';
+import Vaults from './yield/Vaults.jsx';
 
-function Guide() {
-  return (
-    <>
-      <h1>How Yield works</h1>
-      <div className="y-columns">
-        <section className="y-box">
-          <h2>Managed vaults</h2>
-          <p>
-            Pick a vault and review its positions, leverage, fees and chain. Connect your wallet and enter a USDC
-            amount. Vess asks for approval only when the current allowance is too low.
-          </p>
-          <p>
-            For queued deposits, return after settlement to claim shares. Withdraw by entering shares, then claim
-            USDC after the curator settles the request. Check pending actions in Portfolio.
-          </p>
-        </section>
-        <section className="y-box">
-          <h2>Individual markets</h2>
-          <p>
-            A call and a put with the same strike and expiry form a forward. The opposite perpetual offsets the
-            price movement. Funding changes over time and can fall short of trading costs.
-          </p>
-          <p>
-            Derive quotes use your portfolio margin account. Review all three prices and the maximum fee before
-            signing. Positions require monitoring. The perpetual can stay open after the options expire.
-          </p>
-        </section>
-      </div>
-      <section className="y-box">
-        <h2>What can go wrong</h2>
-        <p>
-          Leverage magnifies losses. Your position can be liquidated before expiry. Spreads, incomplete liquidity,
-          smart contract failures and bridge delays can reduce the amount you recover. Market estimates use
-          historical data and can differ from executable quotes.
-        </p>
-      </section>
-    </>
-  );
-}
-
+// #yield and #yield/vaults/<slug>, #yield/explore and #yield/explore/<slug>, #yield/stats
 export default function Yield({ hash, terminal }) {
   const owner = useSyncExternalStore(accountStore.subscribe, accountStore.get);
-  const [, section = 'vaults', slug] = hash.split('/');
+  const [, part, slug] = hash.split('/');
+  const section = part === 'explore' || part === 'stats' ? part : 'vaults';
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [refresh, setRefresh] = useState(0);
+  const [revision, setRevision] = useState(0);
+  const refresh = () => setRevision((x) => x + 1);
   useEffect(() => {
     const controller = new AbortController();
     let timer;
@@ -80,89 +43,25 @@ export default function Yield({ hash, terminal }) {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [refresh]);
+  }, [revision]);
 
-  const v = data?.vaults?.rows.find((v) => v.slug === slug);
-  const row = [...(data?.markets?.rows || []), ...(data?.markets?.hedges || [])].find((r) => r.slug === slug);
-  const missing = (
-    <p role="status">
-      This listing is currently unavailable. <a href={'#yield/' + section}>Back to listings</a>
-    </p>
-  );
+  const shared = { owner, terminal, loading, refresh, slug };
   return (
-    <div className="yield-page">
-      <div className="y-nav">
-        <nav aria-label="Yield">
-          {[
-            ['vaults', 'Vaults'],
-            ['explore', 'Explore'],
-            ['stats', 'Stats'],
-            ['portfolio', 'Portfolio'],
-            ['guide', 'How it works'],
-          ].map(([key, label]) => (
-            <a
-              key={key}
-              href={key === 'vaults' ? '#yield' : '#yield/' + key}
-              aria-current={section === key ? 'page' : undefined}
-            >
-              {label}
-            </a>
-          ))}
-        </nav>
-        <button className="btn btn-sm" disabled={loading} onClick={() => setRefresh((x) => x + 1)}>
-          {loading ? 'Updating…' : 'Refresh'}
-        </button>
-      </div>
-      {section === 'guide' ? (
-        <Guide />
-      ) : section === 'stats' ? (
-        <Stats feed={data} feedLoading={loading} refresh={refresh} />
-      ) : section === 'portfolio' ? (
-        <>
-          <h1>Portfolio</h1>
-          <p>Vault shares, unsettled requests and Derive positions for your connected wallet.</p>
-          {owner ? (
-            <>
-              <div className="y-columns">
-                {data?.vaults?.rows.map((v) => (
-                  <Holding key={owner + v.slug} v={v} owner={owner} />
-                ))}
-              </div>
-              {(!data?.vaults || data.vaults.partial) && <p>Some vault balances are unavailable.</p>}
-              <DerivePositions key={owner} owner={owner} />
-            </>
-          ) : (
-            <div className="y-box y-empty">
-              <h2>Your positions in one place</h2>
-              <p>Connect the wallet you used for your vaults and trades.</p>
-              <button className="y-primary" disabled={!terminal} onClick={terminal?.connect}>
-                Connect wallet
-              </button>
-            </div>
-          )}
-        </>
-      ) : !data ? (
-        <p className="y-box" role="status">
-          {loading ? 'Loading vaults and markets…' : 'Lockstep data is unavailable. Try refreshing.'}
-        </p>
+    <div id="yieldPage">
+      <Modes
+        label="Yield"
+        items={[
+          ['#yield', 'Vaults', section === 'vaults'],
+          ['#yield/explore', 'Markets', section === 'explore'],
+          ['#yield/stats', 'Stats', section === 'stats'],
+        ]}
+      />
+      {section === 'stats' ? (
+        <Stats feed={data} feedLoading={loading} refresh={refresh} revision={revision} />
       ) : section === 'explore' ? (
-        slug ? (
-          row ? (
-            <MarketDetail key={slug} row={row} feed={data.markets} owner={owner} terminal={terminal} />
-          ) : (
-            missing
-          )
-        ) : (
-          <Explore feed={data.markets} />
-        )
-      ) : slug ? (
-        v ? (
-          <VaultDetail key={slug} v={v} owner={owner} terminal={terminal} stale={data.vaults.stale} />
-        ) : (
-          missing
-        )
+        <Markets feed={data?.markets} {...shared} />
       ) : (
-        <Vaults feed={data.vaults} />
+        <Vaults feed={data?.vaults} {...shared} />
       )}
     </div>
   );

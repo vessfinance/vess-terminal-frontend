@@ -1,6 +1,7 @@
 import { ethers } from 'ethers';
 import { terminalState } from './state.js';
-import { $ } from './shared.js';
+import { keysStore } from './stores.js';
+import { forget, keep, recall } from './keyVault.js';
 import { reviewAction, userError } from './runtime.js';
 import { HL } from './hl.js';
 import { walletProvider } from './wallet.js';
@@ -8,13 +9,17 @@ import { pp } from './perps.js';
 import { authorizeDerive } from './options.js';
 import { log, renderActive } from './app.js';
 
-// Secrets live only in this page. Keep public addresses so a disconnected owner can still revoke.
+// Trading keys: in memory while the page is open, encrypted in this browser between visits (keyVault.js).
+// Public addresses are kept apart, so a disconnected owner can still revoke.
 const keyLifetime = 7 * 86400;
 const tradingKeys = new Map();
 const keyId = (venue, owner) => 'vess-public:' + venue + ':' + owner.toLowerCase();
 function saveKey(venue, owner, wallet, exp) {
   if (owner !== terminalState.account) throw Error('Account changed. Reconnect to review permissions.');
-  tradingKeys.set(keyId(venue, owner), { key: wallet.privateKey, address: wallet.address, exp });
+  const entry = { key: wallet.privateKey, address: wallet.address, exp };
+  tradingKeys.set(keyId(venue, owner), entry);
+  // Without storage the key simply lasts until the page closes.
+  keep(keyId(venue, owner), entry).catch(() => {});
   try {
     localStorage.setItem(keyId(venue, owner), JSON.stringify({ address: wallet.address, exp }));
   } catch {
@@ -41,8 +46,30 @@ function publicKey(venue, owner) {
     return null;
   }
 }
+function dropKey(id) {
+  tradingKeys.delete(id);
+  forget(id).catch(() => {});
+}
 function clearTradingKeys(owner) {
   for (const venue of ['hl', 'derive']) tradingKeys.delete(keyId(venue, owner));
+}
+// Disconnecting on purpose removes the keys. A locked wallet or another account only takes them out of memory.
+function forgetTradingKeys(owner) {
+  for (const venue of ['hl', 'derive']) dropKey(keyId(venue, owner));
+}
+// Bring back this wallet's keys after a reload.
+async function restoreKeys(owner) {
+  const found = await Promise.all(
+    ['hl', 'derive'].map(async (venue) => {
+      const id = keyId(venue, owner);
+      const saved = tradingKeys.has(id) ? null : await recall(id).catch(() => null);
+      if (!saved || new ethers.Wallet(saved.key).address !== saved.address || tradingKeys.has(id)) return false;
+      if (terminalState.account !== owner) return false;
+      tradingKeys.set(id, saved);
+      return true;
+    }),
+  );
+  return found.some(Boolean);
 }
 function migrateKeys() {
   try {
@@ -67,9 +94,8 @@ function migrateKeys() {
   }
 }
 function renderKeyControls() {
-  $('revokeHL').hidden = !publicKey('hl', terminalState.account);
-  $('revokeDerive').hidden = !publicKey('derive', terminalState.account);
-  $('sessionControls').hidden = $('revokeHL').hidden && $('revokeDerive').hidden;
+  const owner = terminalState.account;
+  keysStore.set({ hl: !!publicKey('hl', owner), derive: !!publicKey('derive', owner) });
 }
 async function revokeKey(venue) {
   const owner = terminalState.account,
@@ -99,7 +125,7 @@ async function revokeKey(venue) {
     } else {
       await authorizeDerive(owner, entry.address, Math.floor(Date.now() / 1000) + 60);
     }
-    tradingKeys.delete(keyId(venue, owner));
+    dropKey(keyId(venue, owner));
     try {
       localStorage.removeItem(keyId(venue, owner));
     } catch {
@@ -122,6 +148,8 @@ async function revokeKey(venue) {
 
 export {
   clearTradingKeys,
+  forgetTradingKeys,
+  restoreKeys,
   renderKeyControls,
   migrateKeys,
   tradingKeys,

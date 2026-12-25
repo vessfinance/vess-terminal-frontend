@@ -7,7 +7,6 @@ import { switchChain } from './app.js';
 import { checkWallet } from './transactions.js';
 import { Funding, openFunding } from './funding.js';
 import { openWithdrawal } from './withdraw.js';
-import { reviewAction } from './runtime.js';
 const call = OPTV.deriveCall;
 export async function accounts(owner) {
   const { subaccount_ids: ids } = await call('public/get_subaccounts', { wallet: owner });
@@ -127,8 +126,9 @@ export async function requestQuote(owner, row, subaccount_id, amount, closing, s
 export async function cancelQuote({ plan, s, rfq_id, subaccount_id }) {
   return call('private/cancel_rfq', { subaccount_id, rfq_id }, await auth(plan, s));
 }
-export async function executeQuote(request) {
-  const { plan, s, subaccount_id, legs, instruments, rfq_id, closing, expires } = request;
+// The best full-size price for the request, checked against Derive's own preview. Nothing is signed for the trade yet.
+export async function priceQuote(request) {
+  const { plan, s, subaccount_id, legs, instruments, rfq_id, expires } = request;
   if (!Number.isFinite(expires) || Date.now() >= expires) throw Error('Request expired.');
   const best = await call(
     'private/rfq_get_best_quote',
@@ -163,20 +163,13 @@ export async function executeQuote(request) {
   };
   const preview = await call('public/execute_quote_debug', params);
   const action = verifiedAction(params, instruments, preview);
-  const lines = quote.legs.map((l) => l.direction + ' ' + l.amount + ' ' + l.instrument_name + ' at $' + l.price);
-  const description = [
-    'Derive account ' + subaccount_id,
-    ...lines,
-    'Estimated cost $' + best.estimated_total_cost + ' · Maximum fee $' + params.max_fee,
-    'All legs settle together. The signature is valid until ' +
-      new Date(params.signature_expiry_sec * 1000).toLocaleTimeString() +
-      '.',
-    closing
-      ? 'Confirm this offset matches your existing positions.'
-      : 'No automatic close. You must manage the perpetual before option expiry. Liquidation can cause losses.',
-  ];
   plan.signal.throwIfAborted();
-  if (!(await reviewAction(closing ? 'Close hedge' : 'Open hedge', description.join('\n'), 'Sign quote'))) return;
+  return { params, action, cost: best.estimated_total_cost, fee: params.max_fee, legs: quote.legs };
+}
+// Signs and sends exactly what priceQuote returned.
+export async function acceptQuote(request, { params, action }) {
+  const { plan, s, subaccount_id, legs, rfq_id, closing, expires } = request;
+  plan.signal.throwIfAborted();
   const current = await call('public/margin_watch', { subaccount_id });
   checkPositions(current, legs, closing);
   await checkWallet(plan);
@@ -198,6 +191,23 @@ export async function executeQuote(request) {
       unknown: true,
     });
   }
+}
+
+// Smallest order and step shared by the three contracts.
+export async function limits(row) {
+  const list = await Promise.all(
+    [row.quote.callName, row.quote.putName, row.future.name].map((instrument_name) =>
+      call('public/get_instrument', { instrument_name }),
+    ),
+  );
+  const most = (key) => list.map((i) => decimal(i[key])).reduce((a, b) => (a > b ? a : b));
+  return { step: most('amount_step'), min: most('minimum_amount') };
+}
+// Turns a dollar size into contract units, rounded down to a size Derive accepts.
+export function unitsFor(usd, index, { step }) {
+  if (!(usd > 0) || !(index > 0)) return '0';
+  const units = decimal((usd / index).toFixed(12));
+  return formatUnits(units - (units % step), 18).replace(/\.0$/, '');
 }
 
 export async function holdingMarket({ call: option, put, perp }) {

@@ -1,463 +1,479 @@
-import { useState, useRef, useEffect } from 'react';
-import { rate, usd, date, Updated, Metrics, Pair, Tabs, Chart, useRead, errorText } from './Shared.jsx';
+import { useEffect, useRef, useState } from 'react';
+import {
+  Amount,
+  amountText,
+  Examples,
+  Facts,
+  Fold,
+  Go,
+  Head,
+  Line,
+  Result,
+  Section,
+  setAmount,
+} from '../../components/ui.jsx';
+import { dollars, money, shortDate } from '../../terminal/format.js';
+import List from '../credit/Markets.jsx';
+import { assetKind, assetName, errorText, percent, usd, useRead } from './common.js';
 
-const share = (v) => (v.slug === 'orchard' ? 'orchardUSDC' : 'lockstepUSDC');
-function Coin({ orchard }) {
-  return (
-    <svg className="y-coin" viewBox="0 0 200 200" aria-hidden="true">
-      <circle
-        cx="100"
-        cy="100"
-        r="98"
-        fill={orchard ? '#241e28' : '#285446'}
-        stroke="currentColor"
-        strokeWidth="2"
-      />
-      <circle cx="100" cy="100" r="89" stroke="currentColor" fill="none" opacity=".45" />
-      {orchard ? (
-        Array.from({ length: 8 }, (_, i) => (
-          <path
-            key={i}
-            transform={'rotate(' + i * 45 + ' 100 100)'}
-            d="M100 96 Q61 57 100 26 Q139 57 100 96"
-            fill="currentColor"
-            opacity={i % 2 ? '.7' : '.95'}
-          />
-        ))
-      ) : (
-        <>
-          <path
-            d="M65 39a70 70 0 0 0 0 122M135 39a70 70 0 0 1 0 122"
-            stroke="currentColor"
-            fill="none"
-            strokeWidth="8"
-            strokeLinecap="round"
-          />
-          <path d="M56 70h21l24 55 24-55h19l-34 75H91Z" fill="currentColor" />
-          <path
-            d="M100 95V48m-13 13 13-13 13 13"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="6"
-            strokeLinecap="round"
-          />
-        </>
-      )}
-    </svg>
-  );
+const COLUMNS = ['Vault', 'Trades', 'Network', 'Share price', 'APY'];
+const module = () => import('../../terminal/yieldVaults.js');
+const list = (items) =>
+  items.length < 3 ? items.join(' and ') : items.slice(0, -1).join(', ') + ' and ' + items.at(-1);
+const upper = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
+// What a vault holds, one entry for each market it trades.
+function holdings(v) {
+  const names = [...new Set([...(v.forwards || []), ...(v.perps || [])].map((p) => p.underlying))];
+  return names.map((name) => {
+    const forwards = (v.forwards || []).filter((f) => f.underlying === name);
+    const perp = (v.perps || []).find((p) => p.underlying === name);
+    const ends = [...new Set(forwards.map((f) => f.expiry))].sort((a, b) => a - b);
+    return {
+      name,
+      forward: forwards.length
+        ? upper(forwards[0].side) +
+          (ends.length > 1 ? ', ' + ends.length + ' dates' : ', to ' + shortDate(ends[0] * 1000))
+        : 'None',
+      perp: perp ? (perp.units < 0 ? 'Short' : 'Long') : 'None',
+      size: forwards.reduce((n, f) => n + (f.notional || 0), 0) || perp?.notional,
+      funding: perp?.funding,
+    };
+  });
 }
-export function Vaults({ feed }) {
+function trades(v) {
+  const names = [...new Set([...(v.forwards || []), ...(v.perps || [])].map((p) => p.underlying))];
+  if (!names.length) return 'Nothing yet';
+  if (names.length < 3) return list(names.map(assetName));
+  const kinds = [...new Set(names.map(assetKind))];
+  return upper(kinds.join(', '));
+}
+const gain = (v) => v.price - 1;
+const active = (v) => !!(v.forwards?.length || v.perps?.length);
+
+// The vault's own estimate, from funding over the past 30 days, with its fee taken off.
+const rate = (v) =>
+  v?.estApy30 == null
+    ? null
+    : v.estApy30 * (v.estApy30 > 0 ? 1 - (v.fees?.performance ?? v.performanceFee ?? 0) : 1);
+
+function SharePrice({ v }) {
+  const points = (v.history || []).filter((p) => Number.isFinite(p.price));
+  if (points.length < 2) return null;
+  const prices = [...points.map((p) => p.price), 1];
+  const low = Math.min(...prices),
+    high = Math.max(...prices),
+    pad = (high - low) * 0.12 || 0.01;
+  const y = (price) => (150 * (high + pad - price)) / (high - low + 2 * pad);
+  const from = points[0].t,
+    span = points.at(-1).t - from || 1;
+  const path = points.map((p) => ((840 * (p.t - from)) / span).toFixed(1) + ' ' + y(p.price).toFixed(1));
   return (
     <>
-      <div className="y-title">
-        <h1>Vaults</h1>
-        <Updated feed={feed} />
+      <div className={'price' + (gain(v) < 0 ? ' down' : '')}>
+        <svg viewBox="0 0 840 150" preserveAspectRatio="none" role="img" aria-label="Share price since launch">
+          <path className="base" d={'M0 ' + y(1) + 'H840'} />
+          <path d={'M' + path.join('L')} />
+        </svg>
+        <span style={{ top: y(1) }}>$1.00 at launch</span>
       </div>
-      <p>
-        Deposit USDC into a managed funding strategy. Inspect the holdings, fees and settlement history of each
-        vault.
-      </p>
-      {(!feed || feed.partial) && (
-        <p role="status" className="y-warn">
-          {feed ? 'Some vaults are' : 'Vault data is'} unavailable.
-        </p>
-      )}
-      <div className="y-vaults">
-        {feed?.rows.map((v) => (
-          <a key={v.slug} className={'y-card y-' + v.slug} href={'#yield/vaults/' + v.slug}>
-            <Coin orchard={v.slug === 'orchard'} />
-            <h2>
-              USDC<span>{v.name}</span>
-            </h2>
-            <p>
-              {share(v)} on {v.chain}
-              <br />
-              Trades on Derive
-            </p>
-            <strong>{usd(v.nav, 0)}</strong>
-            <small>Total value</small>
-            <div className="y-caption">
-              {v.estApy30 == null ? (
-                'No current yield estimate'
-              ) : (
-                <>
-                  <b>{rate(v.estApy30)}</b> annualized at 30-day funding, before fees
-                </>
-              )}{' '}
-              <span aria-hidden="true">→</span>
-            </div>
-          </a>
-        ))}
+      <div className="dates">
+        <span>{shortDate(from)}</span>
+        <span>Share price, today ${v.price.toFixed(4)}</span>
       </div>
-      <p className="y-muted">
-        Funding can reverse. Leverage, trading costs and price differences can cause losses.
-      </p>
     </>
   );
 }
 
-function useBalance(v, owner) {
-  return useRead(
-    async () => (owner ? (await import('../../terminal/yieldVaults.js')).vaultBalance(v, owner) : null),
-    [owner, v.slug, v.contract],
-  );
-}
-
-export function Holding({ v, owner }) {
-  const { value: b, error, reload } = useBalance(v, owner);
+function Details({ v }) {
+  const held = holdings(v);
+  const spare = v.margin?.reduce((n, m) => n + m.equity - m.maintenance, 0);
   return (
-    <div className="y-box">
-      <div className="y-title">
-        <h3>
-          {v.name} · {v.chain}
-        </h3>
-        <a href={'#yield/vaults/' + v.slug}>Manage →</a>
-      </div>
-      {error ? (
-        <button className="btn" onClick={reload}>
-          Retry balance
-        </button>
-      ) : !b ? (
-        <p>Checking shares…</p>
-      ) : (
+    <>
+      <p>
+        The vault buys a price for later and sells the same price today, or the other way round. Price moves cancel
+        out. What is left is funding, the fee traders pay each other every hour.
+      </p>
+      <SharePrice v={v} />
+      {held.length > 0 && (
         <>
-          <Pair label="Shares">
-            {b.shares} {share(v)}
-          </Pair>
-          <Pair label="Pending">
-            {b.pendingDeposit} USDC · {b.pendingRedeem} shares
-          </Pair>
-          <Pair label="Ready to claim">
-            {b.claimShares} shares · {b.claimAssets} USDC
-          </Pair>
+          <Head columns={['Market', 'Forward', 'Perp', 'Size', 'Funding']} />
+          {held.map((h) => (
+            <Line
+              key={h.name}
+              icon={h.name}
+              name={assetName(h.name)}
+              phone={h.forward + ', ' + h.perp.toLowerCase() + ' perp'}
+              cells={[h.forward, h.perp, dollars(h.size), usd(h.funding)]}
+            />
+          ))}
         </>
       )}
-    </div>
+      <Facts
+        items={[
+          ['Total in the vault', dollars(v.nav)],
+          ['Leverage', v.leverage > 0 ? v.leverage.toFixed(2) + '×' : 'None'],
+          ['Spare margin', dollars(spare)],
+          ['Fee', percent(v.fees?.performance ?? v.performanceFee, 0) + ' of profit'],
+          ['30-day estimate, before fees', v.estApy30 == null ? 'None yet' : percent(v.estApy30) + ' APY'],
+          ['Waiting to leave', v.queue ? amountText(+v.queue.redemptions, 2) + ' shares' : '—'],
+        ]}
+      />
+    </>
   );
 }
 
-function VaultTicket({ v, mode, setMode, owner, terminal, stale }) {
-  const dialog = useRef(null);
-  useEffect(() => {
-    const el = dialog.current;
-    el.showModal();
-    return () => el.close();
-  }, []);
-  const { value: b, error, reload } = useBalance(v, owner);
-  const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState('');
+// Runs one vault action at a time and reports what happened.
+function useAction(v, owner, done) {
+  const [state, set] = useState({});
   const active = useRef(null);
-  useEffect(() => () => active.current?.abort(), []);
-  const deposit = mode === 'deposit';
-  const unit = deposit ? 'USDC' : share(v);
-  const balance = b?.[deposit ? 'usdc' : 'shares'];
-  const estimate = v.price > 0 && +text > 0 ? (deposit ? +text / v.price : +text * v.price) : null;
-  const instant = b?.instant && (deposit || v.chain === 'Arbitrum');
-  const invalid =
-    !b ||
-    b.paused ||
-    !(+text > 0) ||
-    +text > +balance ||
-    !Number.isFinite(+text) ||
-    (deposit && (!b.enabled || stale));
-  async function submit(action) {
-    if (busy) return;
-    setBusy(true);
-    setNotice('Checking wallet and vault…');
+  useEffect(
+    () => () => {
+      active.current?.abort();
+    },
+    [],
+  );
+  async function run(action, text) {
+    if (state.busy) return;
+    set({ busy: action });
     const controller = (active.current = new AbortController());
     try {
-      const { vaultAction } = await import('../../terminal/yieldVaults.js');
+      const { vaultAction } = await module();
       const hash = await vaultAction(v, owner, action, text, controller.signal);
-      if (hash) {
-        setText('');
-        setNotice('Confirmed · ' + hash);
-        reload();
-      } else setNotice('Review cancelled.');
+      set(hash ? { done: action } : {});
+      setTimeout(() => !controller.signal.aborted && set((s) => (s.done ? {} : s)), 4000);
     } catch (e) {
-      setNotice(errorText(e));
-      reload();
-    } finally {
-      setBusy(false);
+      if (!controller.signal.aborted) set({ error: errorText(e) });
     }
+    done();
   }
-  const actions = [
-    ['claimShares', 'Claim shares', 'shares'],
-    ['claimAssets', 'Claim USDC', 'USDC'],
-    ['pendingDeposit', 'Cancel deposit', 'USDC'],
-    ['pendingRedeem', v.chain === 'Ethereum' ? null : 'Cancel withdrawal', 'shares'],
-  ];
+  return { ...state, run, clear: () => set({}) };
+}
+
+export default function Vaults({ feed, owner, terminal, loading, refresh, slug }) {
+  const [amount, setValue] = useState(1000);
+  const [open, setOpen] = useState(false);
+  const rows = feed?.rows || [];
+  const best = [...rows].sort((a, b) => active(b) - active(a) || (rate(b) ?? -9) - (rate(a) ?? -9))[0];
+  const picked = rows.find((v) => v.slug === slug);
+  const v = picked || best;
+  const balance = useRead(
+    async () => (owner && v ? (await module()).vaultBalance(v, owner) : null),
+    [owner, v?.slug, v?.contract],
+  );
+  const action = useAction(v, owner, balance.reload);
+  useEffect(() => action.clear(), [amount, v?.slug]);
+  const b = balance.value;
+  const apy = rate(v),
+    yearly = amount * (apy || 0);
+  const wallet = b ? +b.usdc : null;
+  const short = wallet != null && amount > wallet;
+  const share = v && amount > 0 ? amount / (v.nav + amount) : 0;
+  const row = (x) => ({
+    rowKey: x.slug,
+    name: x.name,
+    cells: [trades(x), x.chain, usd(x.price, 4), rate(x) == null ? 'None yet' : percent(rate(x))],
+    onClick: () => (location.hash = '#yield/vaults/' + x.slug),
+    'aria-label': 'Select ' + x.name + ' vault',
+  });
+  const blocked = !v
+    ? ''
+    : slug && !picked && !loading
+      ? 'That vault is not listed right now, so we picked one for you.'
+      : feed.stale
+        ? 'Vault data is delayed. Deposits open again when it updates.'
+        : b?.paused || (b && !b.enabled)
+          ? 'This vault is not taking deposits right now.'
+          : '';
+  const note = action.error
+    ? action.error
+    : action.done === 'deposit'
+      ? b?.instant
+        ? 'Deposited. Your shares are below.'
+        : 'Deposit requested. Your shares arrive at the next settlement.'
+      : blocked ||
+        (balance.error && owner && !b
+          ? 'Your balance could not be read. It is tried again every minute.'
+          : short
+            ? 'You have ' + amountText(wallet, 2) + ' USDC on ' + v.chain + '.'
+            : (share > 0.2 ? 'You would own ' + Math.round(share * 100) + '% of this small vault. ' : '') +
+              'If funding turns, the share price falls. Leaving can take until the next settlement.');
   return (
-    <dialog
-      ref={dialog}
-      className="y-ticket y-drawer"
-      aria-label="Vault transaction"
-      onCancel={(e) => {
-        e.preventDefault();
-        if (!busy) setMode(null);
-      }}
-    >
-      <div className="y-title">
+    <>
+      <div className="pair">
         <div>
-          <h3>{v.name}</h3>
-          <small>
-            {share(v)} · {v.chain}
-          </small>
-        </div>
-        <button aria-label="Close vault ticket" disabled={busy} onClick={() => setMode(null)}>
-          ×
-        </button>
-      </div>
-      <Tabs
-        label="Vault action"
-        items={[
-          ['deposit', 'Deposit'],
-          ['withdraw', 'Withdraw'],
-        ]}
-        value={mode}
-        onChange={(next) => {
-          if (!busy) {
-            setMode(next);
-            setText('');
-            setNotice('');
-          }
-        }}
-      />
-      <label htmlFor="vault-amount">You {mode}</label>
-      <div className="y-input">
-        <input
-          id="vault-amount"
-          autoFocus
-          inputMode="decimal"
-          value={text}
-          placeholder="0.00"
-          disabled={busy}
-          onChange={(e) => {
-            setText(e.target.value);
-            setNotice('');
-          }}
-        />
-        {unit}
-      </div>
-      {b && (
-        <Pair label="Available">
-          <button disabled={busy} onClick={() => setText(balance)}>
-            {balance} · Max
-          </button>
-        </Pair>
-      )}
-      <Pair label={deposit ? 'Estimated shares' : 'Estimated USDC'}>
-        {estimate == null ? '—' : estimate.toLocaleString('en-US', { maximumFractionDigits: 6 })}
-      </Pair>
-      <Pair label="Current share value">{usd(v.price, 4)}</Pair>
-      <Pair label="Settlement">{!b ? 'Check on connection' : instant ? 'Immediate' : 'Curator queue'}</Pair>
-      <p>
-        Estimates use current marks. The final price can change. Queued requests require a claim after settlement.
-      </p>
-      {error && (
-        <p role="alert">
-          {error} <button onClick={reload}>Retry</button>
-        </p>
-      )}
-      {b?.paused && <p>Vault paused</p>}
-      {deposit && stale && <p className="y-warn">Waiting for fresh vault data before deposits.</p>}
-      {owner ? (
-        <button className="y-primary" disabled={busy || invalid} onClick={() => submit(mode)}>
-          {busy
-            ? 'Checking…'
-            : +text > +balance
-              ? 'Insufficient balance'
-              : 'Review ' + (deposit ? 'deposit' : 'withdrawal')}
-        </button>
-      ) : (
-        <button className="y-primary" disabled={!terminal} onClick={terminal?.connect}>
-          Connect wallet
-        </button>
-      )}
-      {notice && <p role="status">{notice}</p>}
-      {b && (
-        <>
-          <h3>Your position</h3>
-          <Pair label="Wallet shares">{b.shares}</Pair>
-          {actions.map(([key, title, unit]) =>
-            +b[key] > 0 ? (
-              <div key={key}>
-                <Pair label={key.startsWith('pending') ? 'Pending' : 'Claimable'}>
-                  {b[key]} {unit}
-                </Pair>
-                {title && (
-                  <button className="btn" disabled={busy} onClick={() => submit(key)}>
-                    {title}
+          <span className="caption">You deposit</span>
+          <Amount
+            id="vaultAmt"
+            label="USDC to deposit"
+            initial="1000"
+            onInput={(e) => setValue(+e.target.value)}
+            unit={<span className="unit-text">USDC</span>}
+          />
+          <div className="under">
+            {b ? (
+              <>
+                <span>
+                  {wallet > 0 ? amountText(wallet, 2) + ' USDC on ' + v.chain : 'No USDC on ' + v.chain + ' yet'}
+                </span>
+                {wallet > 0 && (
+                  <button type="button" className="text" onClick={() => setAmount('vaultAmt', b.usdc)}>
+                    Max
                   </button>
                 )}
-              </div>
-            ) : null,
+              </>
+            ) : (
+              <>
+                <span>Examples</span>
+                <Examples id="vaultAmt" values={[1000, 5000, 10000]} />
+              </>
+            )}
+          </div>
+        </div>
+        <div>
+          <span className="caption">{yearly < 0 ? 'You can lose' : 'You can make'}</span>
+          <Result bad={yearly < 0} unit={<span className="unit-text">a year</span>}>
+            {dollars(yearly)}
+          </Result>
+          <div className="under">
+            <span>
+              {!v
+                ? ' '
+                : apy == null
+                  ? 'No estimate yet, it has not traded'
+                  : percent(apy) + ' APY after fees, if funding stays as it is'}
+            </span>
+          </div>
+        </div>
+      </div>
+      {!v ? (
+        <Section
+          title="Vaults"
+          action={
+            !loading && (
+              <button type="button" className="text" onClick={refresh}>
+                Try again
+              </button>
+            )
+          }
+        >
+          <p className="why" role="status">
+            {loading ? 'Loading vaults.' : 'Vault data is unavailable right now.'}
+          </p>
+        </Section>
+      ) : (
+        <>
+          <List
+            id="vaultRoute"
+            title="Vaults"
+            columns={COLUMNS}
+            why={
+              picked && picked !== best
+                ? 'You picked ' + v.name + '.'
+                : 'The estimate comes from funding over the past 30 days. It changes every day.'
+            }
+            rows={[...rows].sort((a, b) => (rate(b) ?? -9) - (rate(a) ?? -9)).map(row)}
+            chosen={v.slug}
+            empty="No vault is listed right now."
+          />
+          {feed.unlisted?.length > 0 && (
+            <p className="why after">
+              {list(feed.unlisted.map((x) => x.name))} {feed.unlisted.length > 1 ? 'are' : 'is'} not listed by
+              Lockstep right now.
+            </p>
           )}
-          <button onClick={reload} disabled={busy}>
-            Refresh position
+          <button type="button" className="text after" aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? 'Hide details' : 'What ' + v.name + ' holds and how it earns'}
           </button>
+          <Fold open={open}>
+            <div className="detail">
+              <Details v={v} />
+            </div>
+          </Fold>
+          <div className="foot">
+            <p className={action.error ? 'caution' : ''} role="status">
+              {note}
+            </p>
+            <Go
+              id="vaultGo"
+              busy={action.busy === 'deposit'}
+              disabled={
+                owner ? !b || !(amount > 0) || (blocked && !short) || !!action.busy || !!action.done : !terminal
+              }
+              onClick={async () =>
+                !owner
+                  ? terminal.connect()
+                  : short
+                    ? (await module()).fundVault(v)
+                    : action.run('deposit', document.getElementById('vaultAmt').value)
+              }
+            >
+              {!owner
+                ? 'Connect wallet'
+                : action.done
+                  ? 'Done'
+                  : short
+                    ? 'Get USDC on ' + v.chain
+                    : 'Deposit ' + amountText(amount, 6) + ' USDC'}
+            </Go>
+          </div>
+          <Shares key={owner} rows={rows} owner={owner} changed={action.done} partial={feed.partial} />
         </>
       )}
-    </dialog>
+    </>
   );
 }
 
-export function VaultDetail({ v, owner, terminal, stale }) {
-  const [mode, setMode] = useState(null);
-  const [field, setField] = useState('price');
-  const orchard = v.slug === 'orchard';
+function Shares({ rows, owner, changed, partial }) {
+  const [held, setHeld] = useState({});
+  const mine = rows.filter((v) => held[v.slug]);
   return (
-    <>
-      <a href="#yield">← Vaults</a>
-      <div className="y-title">
-        <div className="y-vault-head">
-          <Coin orchard={orchard} />
-          <div>
-            <h1>
-              {v.name} · {orchard ? 'Orchard USDC' : 'Delta-neutral funding'}
-            </h1>
-            <p>
-              {share(v)} · {v.chain} · Derive
+    <Section title="Your positions">
+      {!owner ? (
+        <p className="why">Connect your wallet to see and manage them here.</p>
+      ) : (
+        <>
+          {!mine.length && (
+            <p className="why">
+              {rows.some((v) => held[v.slug] === undefined)
+                ? 'Checking your vault shares.'
+                : 'You have no vault shares yet.'}
             </p>
-          </div>
-        </div>
-        <div className="y-actions">
-          <button className="y-primary" onClick={() => setMode('deposit')}>
-            Deposit
-          </button>
-          <button className="btn" onClick={() => setMode('withdraw')}>
-            Withdraw
-          </button>
-        </div>
+          )}
+          {mine.length > 0 && <Head columns={['Vault', 'Trades', 'Network', 'Shares', 'Value']} />}
+          {rows.map((v) => (
+            <Holding
+              key={v.slug + changed}
+              v={v}
+              owner={owner}
+              found={(yes) => setHeld((h) => (h[v.slug] === yes ? h : { ...h, [v.slug]: yes }))}
+            />
+          ))}
+          {partial && <p className="why">Some vaults are missing right now, so shares in them are not shown.</p>}
+        </>
+      )}
+    </Section>
+  );
+}
+
+function Holding({ v, owner, found }) {
+  const {
+    value: b,
+    error,
+    reload,
+  } = useRead(async () => (await module()).vaultBalance(v, owner), [owner, v.slug, v.contract]);
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const action = useAction(v, owner, reload);
+  const waiting = b
+    ? [
+        ['claimAssets', amountText(+b.claimAssets, 2) + ' USDC from your last withdrawal is ready.', 'Claim USDC'],
+        ['claimShares', amountText(+b.claimShares) + ' shares from your deposit are ready.', 'Claim shares'],
+        [
+          'pendingDeposit',
+          'Your ' + amountText(+b.pendingDeposit, 2) + ' USDC deposit is waiting for the next settlement.',
+          'Cancel deposit',
+        ],
+        [
+          'pendingRedeem',
+          amountText(+b.pendingRedeem) + ' shares are waiting to be paid out at the next settlement.',
+          v.chain === 'Ethereum' ? null : 'Cancel withdrawal',
+        ],
+      ].filter(([key]) => +b[key] > 0)
+    : [];
+  const has = b ? +b.shares > 0 || waiting.length > 0 : error ? false : undefined;
+  useEffect(() => {
+    if (has !== undefined) found(has);
+  }, [has]);
+  if (error && !b)
+    return (
+      <div className="offer">
+        <p>Your {v.name} shares could not be read.</p>
+        <button type="button" className="text" onClick={reload}>
+          Try again
+        </button>
       </div>
-      {mode && <VaultTicket key={v.slug + owner} {...{ v, owner, terminal, stale, mode, setMode }} />}
-      <div className="y-box y-split">
-        <div>
-          <small>Strategy</small>
-          <p>
-            {orchard ? 'Equities, indices and commodities' : 'BTC and ETH'} options form a forward. A perpetual
-            offsets its price exposure on Derive.
-          </p>
-        </div>
-        <div>
-          <small>Entry and exit</small>
-          <p>
-            {orchard
-              ? 'The strategy can switch sides as funding changes. Thin markets can increase costs.'
-              : 'The vault compares funding against carry and may roll the hedge at expiry.'}
-          </p>
-        </div>
-        <div>
-          <small>Risk</small>
-          <p>
-            Leverage increases liquidation risk. Returns depend on funding, execution and venue solvency.
-            {v.chain === 'Arbitrum' ? ' Funds also cross a bridge.' : ''}
-          </p>
-        </div>
-      </div>
-      <Metrics
-        items={[
-          ['Total value', usd(v.nav), 'Settled ' + usd(v.settled)],
-          ['Share price', usd(v.price, 4), 'Settled ' + usd(v.settledPrice, 4)],
-          ['30-day funding estimate', rate(v.estApy30), 'Annualized before fees'],
-          ['Leverage', v.leverage.toFixed(2) + '×', 'Current exposure'],
-        ]}
+    );
+  if (!has) return null;
+  const instant = b.instant && v.chain === 'Arbitrum';
+  const over = +text > +b.shares;
+  const field = 'shares-' + v.slug;
+  return (
+    <div data-vault={v.slug}>
+      <Line
+        name={v.name}
+        cells={[trades(v), v.chain, amountText(+b.shares), money(+b.shares * v.price)]}
+        note={
+          +b.shares > 0 && (
+            <button
+              type="button"
+              className="text"
+              aria-expanded={open}
+              onClick={() => {
+                setOpen(!open);
+                action.clear();
+              }}
+            >
+              {open ? 'Close' : 'Withdraw'}
+            </button>
+          )
+        }
       />
-      <Updated feed={{ updatedAt: v.updatedAt, stale }} />
-      <div className="y-columns">
-        <section className="y-box">
-          <h2>What the vault holds</h2>
-          {v.balances?.map((b, i) => (
-            <Pair key={i} label={b.label}>
-              {usd(b.usd)}
-            </Pair>
-          ))}
-          <Pair label="Total">{usd(v.nav)}</Pair>
-        </section>
-        <section className="y-box">
-          <h2>Margin</h2>
-          {v.margin?.map((m) => (
-            <div key={m.account}>
-              <Pair label={'Derive · ' + m.account}>{usd(m.equity)}</Pair>
-              <Pair label="Initial margin">{usd(m.initial)}</Pair>
-              <Pair label="Maintenance">{usd(m.maintenance)}</Pair>
-              <Pair label="Above maintenance">{usd(m.equity - m.maintenance)}</Pair>
-            </div>
-          ))}
-        </section>
-      </div>
-      <h2>Positions</h2>
-      <div className="y-columns">
-        {v.forwards?.map((p, i) => (
-          <div className="y-box" key={i}>
-            <h3>
-              {p.underlying} · {date(p.expiry * 1000)} · {p.side} forward
-            </h3>
-            <Pair label="Strike">{usd(p.strike)}</Pair>
-            <Pair label="Size">{p.units}</Pair>
-            <Pair label="Unrealized P&L">{usd(p.upnl)}</Pair>
-          </div>
-        ))}
-        {v.perps?.map((p) => (
-          <div className="y-box" key={p.underlying}>
-            <h3>
-              {p.underlying} · {p.units < 0 ? 'Short' : 'Long'} perpetual
-            </h3>
-            <Pair label="Size">{Math.abs(p.units)}</Pair>
-            <Pair label="Funding received">{usd(p.funding)}</Pair>
-            <Pair label="Unrealized P&L">{usd(p.upnl)}</Pair>
-          </div>
-        ))}
-      </div>
-      {!v.forwards?.length && !v.perps?.length && <p>No open positions reported.</p>}
-      <section className="y-box">
-        <div className="y-title">
-          <h2>History</h2>
-          <Tabs
-            label="History"
-            items={[
-              ['price', 'Share price'],
-              ['nav', 'Total value'],
-            ]}
-            value={field}
-            onChange={setField}
+      {open && (
+        <div className="manage">
+          <span className="caption">You withdraw</span>
+          <Amount
+            id={field}
+            label={v.name + ' shares to withdraw'}
+            initial={b.shares}
+            onInput={(e) => {
+              setText(e.target.value);
+              action.clear();
+            }}
+            unit={<span className="unit-text">shares</span>}
           />
+          <div className="under">
+            <span>{amountText(+b.shares)} shares</span>
+            <button type="button" className="text" onClick={() => setAmount(field, b.shares)}>
+              Max
+            </button>
+          </div>
+          <div className="foot">
+            <p className={action.error || over ? 'caution' : ''} role="status">
+              {action.error ||
+                (over
+                  ? 'You have ' + amountText(+b.shares) + ' shares.'
+                  : 'About ' +
+                    money((text === '' ? +b.shares : +text) * v.price) +
+                    (instant
+                      ? ', straight to your wallet.'
+                      : ' at the next settlement. The final price is set then.'))}
+            </p>
+            <Go
+              busy={action.busy === 'withdraw'}
+              disabled={over || !!action.busy || !!action.done || (text !== '' && !(+text > 0))}
+              onClick={() => action.run('withdraw', document.getElementById(field).value)}
+            >
+              {action.done === 'withdraw' ? 'Done' : instant ? 'Withdraw' : 'Request withdrawal'}
+            </Go>
+          </div>
         </div>
-        <Chart
-          points={v.history}
-          field={field}
-          format={(n) => usd(n, field === 'price' ? 4 : 2)}
-          title="Vault marks"
-        />
-      </section>
-      <div className="y-columns">
-        <section className="y-box">
-          <h2>Settlements</h2>
-          <Pair label="Pending deposits">{v.queue?.deposits ?? '—'} USDC</Pair>
-          <Pair label="Queued redemptions">{v.queue?.redemptions ?? '—'} shares</Pair>
-          {v.settlements?.slice(-6).map((r, i) => (
-            <Pair key={i} label={date(r.at) + ' · ' + r.kind}>
-              {usd(r.amount)}
-            </Pair>
-          ))}
-        </section>
-        <section className="y-box">
-          <h2>Fees</h2>
-          {['performance', 'management', 'entry', 'exit'].map((key) => (
-            <Pair key={key} label={key}>
-              {rate(v.fees?.[key])}
-            </Pair>
-          ))}
-        </section>
-      </div>
-      <details className="y-box">
-        <summary>Contracts and accounts</summary>
-        {v.contracts?.map((c, i) => (
-          <Pair key={i} label={c.label}>
-            {c.address}
-          </Pair>
-        ))}
-      </details>
-    </>
+      )}
+      {waiting.map(([key, sentence, label]) => (
+        <div className="offer" key={key}>
+          <p>{sentence}</p>
+          {label && (
+            <button type="button" className="outline" disabled={!!action.busy} onClick={() => action.run(key)}>
+              {action.busy === key ? 'Confirm in your wallet' : label}
+            </button>
+          )}
+        </div>
+      ))}
+      {!open && action.error && (
+        <p className="caution" role="alert">
+          {action.error}
+        </p>
+      )}
+    </div>
   );
 }
