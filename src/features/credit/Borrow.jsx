@@ -1,3 +1,4 @@
+import { Reveal } from '../../components/motion.jsx';
 import { useEffect, useState } from 'react';
 import { accountStore, borrowStore, fundsStore, loansStore } from '../../terminal/stores.js';
 import { assetOf, fmtUsd, money, pct, shortDate } from '../../terminal/format.js';
@@ -258,7 +259,9 @@ function Loans({ owner, actions }) {
                 aria-expanded={open === v.key}
                 onClick={() => setOpen(open === v.key ? null : v.key)}
               />
-              {open === v.key && <Dated v={v} busy={busy} onGo={() => actions.fixed.manage(p)} />}
+              <Reveal open={open === v.key}>
+                <Dated v={v} busy={busy} onGo={() => actions.fixed.manage(p)} />
+              </Reveal>
             </div>
           ))}
           {list.map((e) => {
@@ -285,7 +288,9 @@ function Loans({ owner, actions }) {
                   aria-expanded={open === key}
                   onClick={() => setOpen(open === key ? null : key)}
                 />
-                {open === key && <Manage e={e} now={now} busy={busy} actions={actions} />}
+                <Reveal open={open === key}>
+                  <Manage e={e} now={now} busy={busy} actions={actions} />
+                </Reveal>
               </div>
             );
           })}

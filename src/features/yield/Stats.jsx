@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import Coin from '../../components/Coin.jsx';
+import { Figure } from '../../components/motion.jsx';
 import { Fold, Head, Line, Section } from '../../components/ui.jsx';
 import { bookOf } from '../../terminal/yieldStats.js';
 import { dollars, fmtUsd, shortDate } from '../../terminal/format.js';
@@ -28,8 +29,12 @@ function Shares({ first, rows }) {
           <i aria-hidden="true">
             <i style={{ width: r.share * 100 + '%' }} />
           </i>
-          <span>{fmtUsd(r.value)}</span>
-          <span>{part(r.share)}</span>
+          <Figure rise as="span">
+            {fmtUsd(r.value)}
+          </Figure>
+          <Figure rise as="span">
+            {part(r.share)}
+          </Figure>
         </div>
       ))}
     </>
@@ -183,12 +188,12 @@ export default function Stats({ feed, feedLoading, refresh, revision }) {
       <div className="pair totals">
         <div>
           <span className="caption">Deposited and open</span>
-          <strong>{vaults || stats ? dollars(book.total) : '—'}</strong>
+          <Figure rise>{vaults || stats ? dollars(book.total) : '—'}</Figure>
           <p>{stats ? 'in vaults and positions that are open now' : 'in vaults now'}</p>
         </div>
         <div>
           <span className="caption">Open positions</span>
-          <strong>{vaults || stats ? book.rows.length + book.unlisted : '—'}</strong>
+          <Figure rise>{vaults || stats ? String(book.rows.length + book.unlisted) : '—'}</Figure>
           <p>
             worth at least {fmtUsd(book.notional)}
             {stats ? ', ' + stats.positions.total + ' opened so far' : ''}

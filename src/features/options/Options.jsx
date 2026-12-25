@@ -32,7 +32,9 @@ export default function Options({ view, hash, actions }) {
         ))}
       </nav>
       <Assets s={data} act={act} />
-      {earn ? <Earn key={want} s={data} act={act} /> : <Buy key={want} s={data} act={act} />}
+      <div className="arrive" key={want}>
+        {earn ? <Earn s={data} act={act} /> : <Buy s={data} act={act} />}
+      </div>
     </div>
   );
 }

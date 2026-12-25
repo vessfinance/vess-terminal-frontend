@@ -124,8 +124,21 @@ body::before {
 .mark {
   flex: none;
 }
-.mark path {
+.mark .rest {
   fill: var(--mark);
+}
+.mark .flow {
+  display: none;
+  fill: none;
+  stroke: var(--mark);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.mark.flowing .rest {
+  display: none;
+}
+.mark.flowing .flow {
+  display: inline;
 }
 .mark circle {
   fill: var(--mark-dot);
@@ -408,6 +421,9 @@ select.unit {
 .text[aria-pressed='true'] {
   text-decoration-color: var(--accent);
 }
+.text[aria-pressed='true'] {
+  color: var(--accent);
+}
 .dial {
   margin-top: 14px;
 }
@@ -473,7 +489,7 @@ select.unit {
   color: rgb(var(--tone) / 0.72);
   text-wrap: pretty;
 }
-.part-head:not(:has(button)) + .why {
+.part:not(.markets) > .part-head:not(:has(button)) + .why {
   margin-top: 6px;
 }
 .line {
@@ -599,7 +615,7 @@ button.line:hover {
   grid-template-rows: 0fr;
   opacity: 0;
   transition:
-    grid-template-rows 0.45s cubic-bezier(0.3, 0.7, 0.2, 1),
+    grid-template-rows 0.45s var(--ease),
     opacity 0.35s;
 }
 .fold.open {
@@ -1077,14 +1093,6 @@ dialog.panel,
   .sw-out {
     font-size: 30px;
     line-height: 52px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation: none !important;
-    transition: none !important;
   }
 }
 
@@ -1933,6 +1941,13 @@ a.holding:hover b {
 .markets .why {
   margin: 0;
 }
+/* every list keeps the same distance here, with or without a menu beside the heading */
+.markets .part-head {
+  min-height: 44px;
+}
+.markets .part-head + .why {
+  margin-top: 10px;
+}
 .markets .empty {
   padding-top: 18px;
 }
@@ -2298,5 +2313,172 @@ button.line[aria-pressed='true'] > :last-child {
   }
   .terms button {
     flex: 1 1 calc(50% - 10px);
+  }
+}
+
+@media (max-width: 480px) {
+  .part-head {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 960px) {
+  .figure.result {
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 340px) {
+  .figure .unit-text {
+    font-size: 17px;
+  }
+}
+
+/* movement: one curve, short, and only where something changed */
+:root {
+  --ease: cubic-bezier(0.32, 0.1, 0.16, 1);
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+/* A page that was hidden starts this again each time it is shown. */
+.wrap > *,
+.arrive {
+  animation: arrive 0.36s cubic-bezier(0.2, 0.6, 0.2, 1);
+}
+.need,
+.part-head + .why,
+.markets .empty {
+  animation: appear 0.3s ease-out;
+}
+.leaving {
+  pointer-events: none;
+}
+a,
+button,
+summary,
+.line > :last-child,
+.holding,
+.picker,
+.picker svg,
+.unit-text,
+.caution {
+  transition-property: color, background-color, border-color, box-shadow, opacity, text-decoration-color;
+  transition-duration: 0.18s;
+  transition-timing-function: ease-out;
+}
+.words button {
+  text-decoration: underline 1px transparent;
+  text-underline-offset: 6px;
+}
+.words button[aria-pressed='true'] {
+  text-decoration-color: currentColor;
+}
+.go,
+.need-go,
+.outline,
+.cta {
+  transition-property: color, background-color, border-color, opacity;
+}
+.picker svg {
+  transition-property: rotate;
+  transition-duration: 0.25s;
+}
+.picker[aria-expanded='true'] svg {
+  rotate: 180deg;
+}
+
+/* the bars on Stats grow while their figures count up */
+@keyframes grow {
+  from {
+    width: 0;
+  }
+}
+.share > i > i {
+  animation: grow 0.9s cubic-bezier(0.33, 1, 0.68, 1);
+  transition: width 0.4s var(--ease);
+}
+
+/* menus and dialogs come and go */
+.picker-menu,
+.choice-menu,
+.pop,
+.sw-modal,
+dialog {
+  transition:
+    opacity 0.18s ease-out,
+    translate 0.24s var(--ease),
+    overlay 0.24s allow-discrete,
+    display 0.24s allow-discrete;
+}
+.picker-menu:not(:popover-open),
+.choice-menu:not(:popover-open),
+.pop[hidden],
+dialog:not([open]) {
+  opacity: 0;
+  translate: 0 -6px;
+  pointer-events: none;
+}
+dialog:not([open]) {
+  translate: 0 10px;
+}
+.sw-modal[hidden] {
+  opacity: 0;
+  pointer-events: none;
+}
+@starting-style {
+  .sw-modal:not([hidden]) {
+    opacity: 0;
+  }
+  .picker-menu:popover-open,
+  .choice-menu:popover-open,
+  .pop:not([hidden]) {
+    opacity: 0;
+    translate: 0 -6px;
+  }
+  dialog[open] {
+    opacity: 0;
+    translate: 0 10px;
+  }
+}
+dialog::backdrop {
+  transition:
+    opacity 0.24s ease-out,
+    overlay 0.24s allow-discrete,
+    display 0.24s allow-discrete;
+}
+dialog:not([open])::backdrop {
+  opacity: 0;
+}
+@starting-style {
+  dialog[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+/* dark and light melt into each other */
+.turning,
+.turning *,
+.turning *::before,
+.turning *::after {
+  transition: none !important;
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.32s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
   }
 }

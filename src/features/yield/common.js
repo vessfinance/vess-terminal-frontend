@@ -9,10 +9,6 @@ export const assetKind = (asset) => (CRYPTO.has(asset) ? 'crypto' : KINDS[asset]
 const VENUES = {
   derive: 'Derive',
   paradex: 'Paradex',
-  hypercall: 'Hypercall',
-  ethereum: 'Ethereum',
-  base: 'Base',
-  arc: 'Arc',
   hyperliquid: 'Hyperliquid',
 };
 export const venue = (name) => VENUES[name] || name;

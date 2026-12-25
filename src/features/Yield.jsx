@@ -56,13 +56,15 @@ export default function Yield({ hash, terminal }) {
           ['#yield/stats', 'Stats', section === 'stats'],
         ]}
       />
-      {section === 'stats' ? (
-        <Stats feed={data} feedLoading={loading} refresh={refresh} revision={revision} />
-      ) : section === 'explore' ? (
-        <Markets feed={data?.markets} {...shared} />
-      ) : (
-        <Vaults feed={data?.vaults} {...shared} />
-      )}
+      <div className="arrive" key={section}>
+        {section === 'stats' ? (
+          <Stats feed={data} feedLoading={loading} refresh={refresh} revision={revision} />
+        ) : section === 'explore' ? (
+          <Markets feed={data?.markets} {...shared} />
+        ) : (
+          <Vaults feed={data?.vaults} {...shared} />
+        )}
+      </div>
     </div>
   );
 }

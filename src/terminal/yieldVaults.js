@@ -35,6 +35,7 @@ const common = [
 const lagoonAbi = [
   ...common,
   'function isTotalAssetsValid() view returns(bool)',
+  'function isAllowed(address) view returns(bool)',
   'function pendingDepositRequest(uint256,address) view returns(uint256)',
   'function pendingRedeemRequest(uint256,address) view returns(uint256)',
   'function maxMint(address) view returns(uint256)',
@@ -50,6 +51,9 @@ const t3Abi = [
   ...common,
   'function isVaultOpen() view returns(bool)',
   'function isDepositEnabled() view returns(bool)',
+  'function isEndOfFund() view returns(bool)',
+  'function isDepositWhitelistEnabled() view returns(bool)',
+  'function isDepositWhitelisted(address) view returns(bool)',
   'function getFullBalanceOf(address) view returns((uint256,uint256,uint256,uint256,uint256,uint256))',
   'function requestDeposit(address,bool,uint256,bytes)',
   'function requestRedeem(address,address,address,bool,uint256)',
@@ -74,25 +78,32 @@ function config(row) {
 async function read(cfg, owner, provider) {
   const v = new Contract(cfg.address, cfg === lagoon ? lagoonAbi : t3Abi, provider);
   const token = new Contract(cfg.token, erc20, provider);
-  const [asset, decimals, symbol, paused, usdc, allowance, instant, enabled, balances] = await Promise.all([
-    v.asset(),
-    v.decimals(),
-    v.symbol(),
-    v.paused(),
-    token.balanceOf(owner),
-    token.allowance(owner, cfg.address),
-    cfg === lagoon ? v.isTotalAssetsValid() : v.isVaultOpen(),
-    cfg === lagoon ? true : v.isDepositEnabled(),
-    cfg === lagoon
-      ? Promise.all([
-          v.pendingDepositRequest(0, owner),
-          v.maxMint(owner),
-          v.balanceOf(owner),
-          v.pendingRedeemRequest(0, owner),
-          v.maxWithdraw(owner),
-        ])
-      : v.getFullBalanceOf(owner),
-  ]);
+  const [asset, decimals, symbol, paused, usdc, allowance, instant, enabled, allowed, balances] =
+    await Promise.all([
+      v.asset(),
+      v.decimals(),
+      v.symbol(),
+      v.paused(),
+      token.balanceOf(owner),
+      token.allowance(owner, cfg.address),
+      cfg === lagoon ? v.isTotalAssetsValid() : v.isVaultOpen(),
+      // a vault closing for good keeps its deposit switch on
+      cfg === lagoon || Promise.all([v.isDepositEnabled(), v.isEndOfFund()]).then(([on, ended]) => on && !ended),
+      cfg === lagoon
+        ? v.isAllowed(owner)
+        : Promise.all([v.isDepositWhitelistEnabled(), v.isDepositWhitelisted(owner)]).then(
+            ([on, ok]) => !on || ok,
+          ),
+      cfg === lagoon
+        ? Promise.all([
+            v.pendingDepositRequest(0, owner),
+            v.maxMint(owner),
+            v.balanceOf(owner),
+            v.pendingRedeemRequest(0, owner),
+            v.maxWithdraw(owner),
+          ])
+        : v.getFullBalanceOf(owner),
+    ]);
   if (asset.toLowerCase() !== cfg.token || Number(decimals) !== cfg.decimals || symbol !== cfg.symbol)
     throw Error('Unexpected vault asset or share token.');
   const [pendingDeposit, claimShares, shares, pendingRedeem, claimAssets] = balances;
@@ -101,6 +112,7 @@ async function read(cfg, owner, provider) {
     token,
     paused,
     enabled,
+    allowed,
     instant,
     allowance,
     usdc,
@@ -126,6 +138,7 @@ export async function vaultBalance(row, owner) {
       instant: b.instant,
       paused: b.paused,
       enabled: b.enabled,
+      allowed: b.allowed,
     };
   });
 }
@@ -162,6 +175,7 @@ export async function vaultAction(row, owner, action, text, signal) {
     if (typeof amount !== 'bigint' || amount <= 0n)
       throw Error('No balance for this action. Refresh your position.');
     if (deposit) {
+      if (!b.allowed) throw Error('This vault only takes deposits from approved wallets.');
       if (!b.enabled || amount > b.usdc) throw Error(b.enabled ? 'Insufficient USDC.' : 'Deposits are disabled.');
       label = instant ? 'Deposit USDC' : 'Request deposit';
       fn = instant ? (isLagoon ? 'syncDeposit' : 'deposit') : 'requestDeposit';

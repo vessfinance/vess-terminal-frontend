@@ -8,6 +8,7 @@ import WalletDialog from './components/WalletDialog.jsx';
 import WithdrawalDialog from './components/WithdrawalDialog.jsx';
 import FundingDialog from './components/FundingDialog.jsx';
 import Yield from './features/Yield.jsx';
+import Orders from './features/yield/Orders.jsx';
 import Home from './features/home/Home.jsx';
 import CreditNav from './features/credit/CreditNav.jsx';
 import Lend from './features/credit/Lend.jsx';
@@ -47,6 +48,8 @@ const titles = {
 const CALM = new Set(['home', 'yield', 'lend', 'borrow', 'lev', 'pt', 'swap', 'perps']);
 function currentRoute(previous) {
   if (location.hash === '#portfolio') history.replaceState(null, '', '#home');
+  if (['#positions', '#yield/portfolio', '#yield/guide'].includes(location.hash))
+    history.replaceState(null, '', '#yield/explore');
   const view = location.hash.startsWith('#yield/') ? 'yield' : routes[location.hash];
   return view ? { view, hash: location.hash } : previous || { view: 'home', hash: '' };
 }
@@ -115,6 +118,7 @@ export default function App() {
           <Multiply view={view} kind="lev" actions={credit} />
         </div>
       </main>
+      <Orders />
       <div id="step" role="status" aria-live="polite"></div>
     </>
   );

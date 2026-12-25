@@ -1,3 +1,4 @@
+import { Reveal } from '../../components/motion.jsx';
 import { useEffect, useRef, useState } from 'react';
 import {
   Amount,
@@ -14,8 +15,14 @@ import {
 } from '../../components/ui.jsx';
 import { dollars, money, shortDate } from '../../terminal/format.js';
 import List from '../credit/Markets.jsx';
-import { assetKind, assetName, errorText, percent, usd, useRead } from './common.js';
+import { assetKind, assetName, errorText, percent, signed, usd, useRead } from './common.js';
 
+// Where each vault lives, and where people can also deposit into it directly.
+const HOMES = {
+  'lagoon-usdc': ['Lagoon', 'https://app.lagoon.finance/vault/1/'],
+  orchard: ['T3tris', 'https://earn.t3tris.finance/vaults/42161/'],
+  t3tris: ['T3tris', 'https://earn.t3tris.finance/vaults/42161/'],
+};
 const COLUMNS = ['Vault', 'Trades', 'Network', 'Share price', 'APY'];
 const module = () => import('../../terminal/yieldVaults.js');
 const list = (items) =>
@@ -51,7 +58,10 @@ function trades(v) {
 const gain = (v) => v.price - 1;
 const active = (v) => !!(v.forwards?.length || v.perps?.length);
 
-// The vault's own estimate, from funding over the past 30 days, with its fee taken off.
+// 30, or fewer when a perp the vault holds has a shorter funding history.
+const fundingDays = (v) =>
+  Math.min(30, ...(v.perps || []).map((p) => (p.avg30 != null ? 30 : (p.longDays ?? 30))));
+// The vault's own estimate, from funding over those days, with its fee taken off.
 const rate = (v) =>
   v?.estApy30 == null
     ? null
@@ -91,6 +101,7 @@ function Details({ v }) {
   return (
     <>
       <p>
+        {HOMES[v.slug] && HOMES[v.slug][0] !== v.name && v.name + ' is hosted on ' + HOMES[v.slug][0] + '. '}
         The vault buys a price for later and sells the same price today, or the other way round. Price moves cancel
         out. What is left is funding, the fee traders pay each other every hour.
       </p>
@@ -111,11 +122,16 @@ function Details({ v }) {
       )}
       <Facts
         items={[
+          ['Result so far', signed(gain(v))],
+          ['Getting money out', 'About a week, 30 days at most'],
           ['Total in the vault', dollars(v.nav)],
           ['Leverage', v.leverage > 0 ? v.leverage.toFixed(2) + '×' : 'None'],
           ['Spare margin', dollars(spare)],
           ['Fee', percent(v.fees?.performance ?? v.performanceFee, 0) + ' of profit'],
-          ['30-day estimate, before fees', v.estApy30 == null ? 'None yet' : percent(v.estApy30) + ' APY'],
+          [
+            fundingDays(v) + '-day estimate, before fees',
+            v.estApy30 == null ? 'None yet' : percent(v.estApy30) + ' APY',
+          ],
           ['Waiting to leave', v.queue ? amountText(+v.queue.redemptions, 2) + ' shares' : '—'],
         ]}
       />
@@ -171,6 +187,8 @@ export default function Vaults({ feed, owner, terminal, loading, refresh, slug }
   const share = v && amount > 0 ? amount / (v.nav + amount) : 0;
   const row = (x) => ({
     rowKey: x.slug,
+    icon: x.name,
+    logo: x.slug === 'orchard' ? '/lockstep/vaults/orchard.svg' : '/lockstep/vaults/lockstepUSDC.svg',
     name: x.name,
     cells: [trades(x), x.chain, usd(x.price, 4), rate(x) == null ? 'None yet' : percent(rate(x))],
     onClick: () => (location.hash = '#yield/vaults/' + x.slug),
@@ -184,7 +202,13 @@ export default function Vaults({ feed, owner, terminal, loading, refresh, slug }
         ? 'Vault data is delayed. Deposits open again when it updates.'
         : b?.paused || (b && !b.enabled)
           ? 'This vault is not taking deposits right now.'
-          : '';
+          : b && !b.allowed
+            ? 'This vault only takes deposits from approved wallets.'
+            : b && (+b.claimShares > 0 || +b.claimAssets > 0)
+              ? 'Claim what has settled first, under your positions.'
+              : b && +b.pendingDeposit > 0
+                ? 'Your last deposit is still waiting to settle.'
+                : '';
   const note = action.error
     ? action.error
     : action.done === 'deposit'
@@ -197,7 +221,9 @@ export default function Vaults({ feed, owner, terminal, loading, refresh, slug }
           : short
             ? 'You have ' + amountText(wallet, 2) + ' USDC on ' + v.chain + '.'
             : (share > 0.2 ? 'You would own ' + Math.round(share * 100) + '% of this small vault. ' : '') +
-              'If funding turns, the share price falls. Leaving can take until the next settlement.');
+              (b && !b.instant
+                ? 'Your USDC joins at the next settlement, about twice a week. You can cancel until then.'
+                : 'If funding turns, the share price falls. Leaving can take about a week.'));
   return (
     <>
       <div className="pair">
@@ -270,24 +296,25 @@ export default function Vaults({ feed, owner, terminal, loading, refresh, slug }
             why={
               picked && picked !== best
                 ? 'You picked ' + v.name + '.'
-                : 'The estimate comes from funding over the past 30 days. It changes every day.'
+                : 'The estimate comes from funding over the past ' +
+                  fundingDays(v) +
+                  ' days. It changes every day.'
             }
             rows={[...rows].sort((a, b) => (rate(b) ?? -9) - (rate(a) ?? -9)).map(row)}
             chosen={v.slug}
             empty="No vault is listed right now."
           />
-          {feed.unlisted?.length > 0 && (
-            <p className="why after">
-              {list(feed.unlisted.map((x) => x.name))} {feed.unlisted.length > 1 ? 'are' : 'is'} not listed by
-              Lockstep right now.
-            </p>
-          )}
           <button type="button" className="text after" aria-expanded={open} onClick={() => setOpen(!open)}>
             {open ? 'Hide details' : 'What ' + v.name + ' holds and how it earns'}
           </button>
           <Fold open={open}>
             <div className="detail">
               <Details v={v} />
+              {HOMES[v.slug] && v.contract && (
+                <a className="text" target="_blank" rel="noopener noreferrer" href={HOMES[v.slug][1] + v.contract}>
+                  See this vault on {HOMES[v.slug][0]}
+                </a>
+              )}
             </div>
           </Fold>
           <div className="foot">
@@ -419,7 +446,7 @@ function Holding({ v, owner, found }) {
           )
         }
       />
-      {open && (
+      <Reveal open={open}>
         <div className="manage">
           <span className="caption">You withdraw</span>
           <Amount
@@ -458,7 +485,7 @@ function Holding({ v, owner, found }) {
             </Go>
           </div>
         </div>
-      )}
+      </Reveal>
       {waiting.map(([key, sentence, label]) => (
         <div className="offer" key={key}>
           <p>{sentence}</p>

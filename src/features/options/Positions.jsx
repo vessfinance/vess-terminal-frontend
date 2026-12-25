@@ -1,3 +1,4 @@
+import { Reveal } from '../../components/motion.jsx';
 import { useState } from 'react';
 import { Head, Line, Section } from '../../components/ui.jsx';
 import TradingKey from '../../components/TradingKey.jsx';
@@ -72,7 +73,7 @@ function Row({ p, open, s, act }) {
           ),
         ]}
       />
-      {open && (
+      <Reveal open={open}>
         <div className="offer">
           <p className={error ? 'caution' : ''}>
             {error ||
@@ -93,7 +94,7 @@ function Row({ p, open, s, act }) {
             {!s.setUp ? 'Set up Derive' : bought ? 'Sell back' : 'Buy back'}
           </button>
         </div>
-      )}
+      </Reveal>
     </div>
   );
 }

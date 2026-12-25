@@ -1,3 +1,4 @@
+import { Reveal } from '../../components/motion.jsx';
 import { useState, useSyncExternalStore } from 'react';
 import { accountStore, activityStore, holdingsStore } from '../../terminal/stores.js';
 import { dollars, money, shortDate } from '../../terminal/format.js';
@@ -169,7 +170,7 @@ function Group({ group: g, open, toggle, owner, ideas, review }) {
           <path d="M1 1.5l6 6 6-6" />
         </svg>
       </button>
-      {open && (
+      <Reveal open={open}>
         <div className="inside">
           {g.items
             .filter((x) => small || !x.small)
@@ -221,7 +222,7 @@ function Group({ group: g, open, toggle, owner, ideas, review }) {
             </a>
           )}
         </div>
-      )}
+      </Reveal>
     </div>
   );
 }

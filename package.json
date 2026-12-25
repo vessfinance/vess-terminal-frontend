@@ -15,10 +15,12 @@
     "test:fork": "node --experimental-test-module-mocks tests/protocols.fork.mjs"
   },
   "dependencies": {
+    "@derivexyz/derive-ts": "3.0.29",
     "ethers": "6.17.0",
     "lightweight-charts": "4.2.0",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "starknet": "8.9.2"
   },
   "devDependencies": {
     "@tailwindcss/vite": "4.3.5",

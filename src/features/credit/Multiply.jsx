@@ -1,3 +1,4 @@
+import { Reveal } from '../../components/motion.jsx';
 import { useEffect, useState } from 'react';
 import { accountStore, fundsStore, levStore, loansStore, ptStore } from '../../terminal/stores.js';
 import { assetOf, dollars, fmtUsd, money, pct } from '../../terminal/format.js';
@@ -310,7 +311,9 @@ function Positions({ owner, actions, show }) {
                   aria-expanded={open === key}
                   onClick={() => setOpen(open === key ? null : key)}
                 />
-                {open === key && <Manage e={e} kind={kind} act={act} busy={busy} />}
+                <Reveal open={open === key}>
+                  <Manage e={e} kind={kind} act={act} busy={busy} />
+                </Reveal>
               </div>
             );
           })}

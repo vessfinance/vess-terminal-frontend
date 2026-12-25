@@ -26,8 +26,16 @@ export function switchTheme() {
   } catch {
     /* it still lasts until the page is closed */
   }
-  apply();
-  listeners.forEach((fn) => fn());
+  const change = () => {
+    apply();
+    listeners.forEach((fn) => fn());
+  };
+  // The whole page melts over in one go, instead of every part changing on its own.
+  if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return change();
+  document.documentElement.classList.add('turning');
+  document
+    .startViewTransition(change)
+    .finished.finally(() => document.documentElement.classList.remove('turning'));
 }
 
 // Charts are drawn on a canvas, which cannot read CSS variables.

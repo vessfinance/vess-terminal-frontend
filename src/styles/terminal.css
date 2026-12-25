@@ -4529,20 +4529,3 @@ button.sel:disabled {
 #lendGrid .panel-h {
   flex-wrap: wrap;
 }
-#lendMerkl {
-  padding: 6px 10px;
-  border-radius: 9px;
-  color: var(--accent);
-  background: transparent;
-  font-size: 13px;
-  font-weight: 600;
-  border: 1px solid var(--line2);
-  white-space: nowrap;
-}
-#lendMerkl:hover {
-  background: var(--panel2);
-}
-#lendMerkl[aria-pressed='true'] {
-  color: var(--ink);
-  background: var(--accent);
-}

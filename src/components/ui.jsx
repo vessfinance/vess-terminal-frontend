@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import Coin from './Coin.jsx';
+import { Figure } from './motion.jsx';
 
 // Shared pieces of the calm layout: big amounts, one route line, a comparison that folds open, one button.
 export const grouped = (value) => {
@@ -64,7 +65,7 @@ export function Result({ children, bad, unit }) {
   const length = typeof children === 'string' ? children.length : 0;
   return (
     <div className={'figure result' + (bad ? ' bad' : '') + (length > 8 ? ' long' : '')}>
-      <strong>{children}</strong>
+      {typeof children === 'string' ? <Figure>{children}</Figure> : <strong>{children}</strong>}
       {unit}
     </div>
   );
@@ -121,12 +122,12 @@ export function Head({ columns }) {
   );
 }
 // cells: name, two middle columns that fold under the name on phones, then two figures. icon: the asset the row is about.
-export function Line({ rowKey, icon, name, detail, cells, phone, onClick, note, className = '', ...rest }) {
+export function Line({ rowKey, icon, logo, name, detail, cells, phone, onClick, note, className = '', ...rest }) {
   const Tag = onClick ? 'button' : 'div';
   return (
     <Tag type={onClick ? 'button' : undefined} className={'line ' + className} onClick={onClick} {...rest}>
       <span className={icon ? 'with-icon' : undefined}>
-        {icon && <Coin symbol={icon} key={icon} />}
+        {icon && <Coin symbol={icon} src={logo} key={icon} />}
         <span>
           <b>{name}</b>
           <small className="only-phone">{phone || [cells[0], cells[1]].filter(Boolean).join(', ')}</small>

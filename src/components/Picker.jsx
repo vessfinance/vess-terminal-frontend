@@ -76,7 +76,7 @@ export default function Picker({ id, label, value, options, onChange, text }) {
         popoverTarget={menuId}
       >
         {!text && <Coin symbol={value} key={value} />}
-        <span>{text || value}</span>
+        <span>{text || options.find((o) => o.value === value)?.name || value}</span>
         <svg viewBox="0 0 12 8" aria-hidden="true">
           <path d="M1 1.5l5 5 5-5" />
         </svg>
@@ -98,7 +98,7 @@ export default function Picker({ id, label, value, options, onChange, text }) {
               >
                 <Coin symbol={o.value} />
                 <span>
-                  <b>{o.value}</b>
+                  <b>{o.name || o.value}</b>
                   {o.detail && <small>{o.detail}</small>}
                 </span>
                 <span>

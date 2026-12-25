@@ -1,3 +1,4 @@
+import { Reveal } from '../components/motion.jsx';
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { money } from '../terminal/format.js';
@@ -11,7 +12,14 @@ const price = (x) =>
 // Opens inside the position's own row. src/terminal/perps.js draws that row and owns every order.
 export default function PerpManage() {
   const s = useStore(perpManageStore);
-  return s ? createPortal(<Manage key={s.coin} {...s} />, s.host) : null;
+  return s
+    ? createPortal(
+        <Reveal key={s.coin} open appear>
+          <Manage {...s} />
+        </Reveal>,
+        s.host,
+      )
+    : null;
 }
 
 const TABS = { exits: 'Take profit and stop loss', part: 'Close a part', margin: 'Add margin' };

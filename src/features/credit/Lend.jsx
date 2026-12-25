@@ -1,3 +1,4 @@
+import { Reveal } from '../../components/motion.jsx';
 import { useState } from 'react';
 import { accountStore, depositsStore, fundsStore, lendStore } from '../../terminal/stores.js';
 import { dollars, fmtUsd, money, pct, shortDate } from '../../terminal/format.js';
@@ -244,7 +245,9 @@ function Deposits({ owner, act, actions }) {
                 aria-expanded={open === v.key}
                 onClick={() => setOpen(open === v.key ? null : v.key)}
               />
-              {open === v.key && <Dated v={v} busy={busy} onGo={() => actions.fixed.manage(p)} />}
+              <Reveal open={open === v.key}>
+                <Dated v={v} busy={busy} onGo={() => actions.fixed.manage(p)} />
+              </Reveal>
             </div>
           ))}
           {list.map((d) => {
@@ -268,7 +271,9 @@ function Deposits({ owner, act, actions }) {
                   aria-expanded={open === key}
                   onClick={() => setOpen(open === key ? null : key)}
                 />
-                {open === key && <Withdraw d={d} units={units} busy={busy} act={act} />}
+                <Reveal open={open === key}>
+                  <Withdraw d={d} units={units} busy={busy} act={act} />
+                </Reveal>
               </div>
             );
           })}
