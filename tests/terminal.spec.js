@@ -396,7 +396,7 @@ test('borrowing over the limit disables submission and a deposit offers wallet s
   expect(await page.evaluate(() => window.requests)).toHaveLength(0);
 });
 
-test('Yield stays in Vess through vault details, filters, market details and portfolio', async ({ page }) => {
+test('Yield stays in Vess through vault details, filters, and market details', async ({ page }) => {
   const updatedAt = Date.now();
   const row = {
     asset: 'BTC',
@@ -453,10 +453,13 @@ test('Yield stays in Vess through vault details, filters, market details and por
   await expect(y).toContainText('Delayed');
   await y.locator('.y-card').first().click();
   await expect(page).toHaveURL(/#yield\/vaults\/lagoon-usdc$/);
-  await y.getByRole('button', { name: 'Deposit', exact: true }).click();
+  // the simple view comes first, the statistics stay folded
+  await expect(y).toContainText('Estimated rate');
+  await expect(y.getByText('Live positions')).toBeHidden();
+  await y.getByText('Details', { exact: true }).click();
+  await expect(y.getByText('Live positions')).toBeVisible();
   await y.getByLabel('You deposit').fill('50');
   await expect(y.getByRole('button', { name: 'Connect wallet' })).toBeVisible();
-  await y.getByRole('button', { name: 'Close vault ticket' }).click();
   await y.getByRole('link', { name: 'Explore' }).click();
   const cards = y.locator('.y-markets .y-card');
   await expect(cards).toHaveCount(2);
@@ -469,11 +472,10 @@ test('Yield stays in Vess through vault details, filters, market details and por
   await y.getByRole('button', { name: 'All venues' }).click();
   await cards.first().click();
   await expect(page).toHaveURL(/#yield\/explore\/eth-paradex-2027-01-29$/);
-  await expect(y).toContainText('No order will be submitted');
+  await expect(y).toContainText('Loading live prices');
   await page.setViewportSize({ width: 375, height: 800 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
-  await y.getByRole('link', { name: 'Portfolio' }).click();
-  await expect(y).toContainText('Connect the wallet');
+  await expect(y.getByRole('link', { name: 'Portfolio' })).toHaveCount(0);
   await y.getByRole('link', { name: 'How it works' }).click();
   await expect(y).toContainText('Managed vaults');
   await expect(y.locator('a[href^="http"]')).toHaveCount(0);
@@ -568,8 +570,7 @@ test('Yield verifies Lagoon, reviews exact USDC amounts, withdrawals and claims 
     tx('symbol()', 'string', 'lockstepUSDC'),
     tx('decimals()', 'uint8', 18),
     tx('balanceOf(address)', 'uint256', 5000000000000000000n),
-    tx('maxMint(address)', 'uint256', 2000000000000000000n),
-    tx('maxWithdraw(address)', 'uint256', 3000000n),
+    tx('isAllowed(address)', 'bool', true),
   ]);
   const vault = {
     name: 'Lagoon',
@@ -622,11 +623,89 @@ test('Yield verifies Lagoon, reviews exact USDC amounts, withdrawals and claims 
   await y.getByLabel('You withdraw').fill('1.5');
   await y.getByRole('button', { name: 'Review withdrawal' }).click();
   await cancel('Request withdrawal', '1.5 lockstepUSDC');
+  // a settled request has to be claimed before a new one
+  const settled = Object.fromEntries([
+    tx('maxMint(address)', 'uint256', 2000000000000000000n),
+    tx('maxWithdraw(address)', 'uint256', 3000000n),
+  ]);
+  Object.assign(responses, settled);
+  await page.evaluate((v) => Object.assign(window.yieldCalls, v), settled);
+  await y.getByRole('button', { name: 'Refresh position' }).click();
+  await expect(y).toContainText('Claim what has settled first.');
+  await expect(y.getByRole('button', { name: 'Review withdrawal' })).toBeDisabled();
   await y.getByRole('button', { name: 'Claim USDC' }).click();
   await cancel('Claim USDC', '3.0 USDC');
   await y.getByRole('button', { name: 'Claim shares' }).click();
   await cancel('Claim shares', '2.0 lockstepUSDC');
   expect((await page.evaluate(() => window.requests)).every(([, name]) => !/send|sign/i.test(name))).toBeTruthy();
+});
+
+test('Home counts Lockstep vault shares as a position and old Portfolio links open it', async ({ page }) => {
+  const abi = AbiCoder.defaultAbiCoder();
+  const contract = '0xfc5d859cdbb1e986cac4d77e8e43a6ebee3fc4b8';
+  const reads = Object.fromEntries(
+    [
+      ['asset()', 'address', '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48'],
+      ['symbol()', 'string', 'lockstepUSDC'],
+      ['decimals()', 'uint8', 18],
+      ['balanceOf(address)', 'uint256', 40000000000000000000n],
+      ['maxWithdraw(address)', 'uint256', 3000000n],
+    ].map(([signature, type, value]) => [id(signature).slice(0, 10), abi.encode([type], [value])]),
+  );
+  await injectWallets(page);
+  await page.route('**/api/yield/lockstep', (route) =>
+    route.fulfill({
+      json: {
+        vaults: {
+          updatedAt: Date.now(),
+          rows: [
+            {
+              slug: 'lagoon-usdc',
+              name: 'Lagoon',
+              chain: 'Ethereum',
+              contract,
+              price: 1.25,
+              nav: 500,
+              leverage: 2,
+              estApy30: 0.2,
+            },
+          ],
+        },
+        markets: null,
+      },
+    }),
+  );
+  await page.route('https://ethereum-rpc.publicnode.com/**', (route) => {
+    const req = route.request().postDataJSON();
+    const reply = (r) => {
+      const call = r.params?.[0];
+      const vault = call?.to?.toLowerCase() === contract && reads[call.data?.slice(0, 10)];
+      return {
+        id: r.id,
+        jsonrpc: '2.0',
+        result: r.method === 'eth_chainId' ? '0x1' : vault || '0x' + '00'.repeat(32),
+      };
+    };
+    return route.fulfill({
+      json: Array.isArray(req) ? req.map(reply) : reply(req),
+      headers: { 'access-control-allow-origin': '*' },
+    });
+  });
+  await page.goto('/#yield/portfolio');
+  await expect(page).toHaveURL(/#positions$/);
+  await connect(page);
+  const row = page.locator('#hRows tr').filter({ hasText: 'Lockstep Lagoon' });
+  // 40 shares at $1.25 and $3 ready to claim
+  await expect(row).toContainText('$53');
+  await expect(row).toContainText('Ready to claim');
+  await expect(page.locator('.pf-split .s')).toContainText('$53.00');
+  await expect(page.locator('#hFunding')).toContainText('Funding positions');
+  for (const width of [320, 768, 1440]) {
+    await page.setViewportSize({ width, height: 800 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+  await row.getByRole('link', { name: 'Manage' }).click();
+  await expect(page).toHaveURL(/#yield\/vaults\/lagoon-usdc$/);
 });
 
 test('Derive matches the public unsigned quote preview and rejects modified prices, sides or fees', async () => {
@@ -766,7 +845,8 @@ test('Yield requests, reviews and cancels an atomic Derive quote with an isolate
   });
   await page.goto('/#yield/explore/btc-derive');
   await connect(page);
-  const ticket = page.locator('.y-ticket');
+  await page.getByText('Trade one quote with your wallet').click();
+  const ticket = page.locator('details .y-ticket');
   await ticket.getByLabel('Size per leg').fill('0.1');
   await ticket.getByRole('button', { name: 'Request quote' }).click();
   await ticket.getByRole('button', { name: 'Review best quote' }).click();
@@ -1244,4 +1324,333 @@ test('Borrow checks collateral on the market network before switching the wallet
   expect(await page.evaluate(() => window.requests.some(([, m]) => /switch|sign|send|Capabilities/.test(m)))).toBe(
     false,
   );
+});
+
+// ---- funding positions: Lockstep's open and close flows against a mocked keeper and venue ----
+const KEEPER = 'lockstep-production-aafa.up.railway.app';
+const tradingKey = '0x' + '12'.repeat(32);
+async function yieldVenue(page, { auto = false, positions = [], keeper } = {}) {
+  const feed = JSON.parse(readFileSync(new URL('./yield-market.json', import.meta.url)));
+  const [market] = feed.opportunities;
+  // the saved market always has two months left
+  const day = new Date(expiry * 1000).toISOString().slice(0, 10);
+  const settles = Date.parse(day + 'T08:00:00Z') / 1000;
+  const rename = (name) => name.replace(/-\d{8}-/, '-' + day.replaceAll('-', '') + '-');
+  market.maturity = market.chain.expiry = settles;
+  market.slug = 'eth-derive-' + day;
+  for (const q of market.chain.quotes)
+    Object.assign(q, { callName: rename(q.callName), putName: rename(q.putName) });
+  market.previews.optionsPerp.gate.open = true;
+  // funding that has paid well throughout, so the entry gate is open
+  market.funding.trailing = Object.fromEntries(Object.keys(market.funding.trailing).map((k) => [k, 0.2]));
+  feed.fundingDaily.ETH = feed.fundingDaily.ETH.map((_, i, all) => ({
+    t: Date.now() - (all.length - i) * 86400000,
+    apr: 0.2,
+  }));
+  feed.updatedAt = Date.now();
+  const calls = [];
+  await page.route('https://' + KEEPER + '/**', async (route) => {
+    const req = route.request(),
+      url = new URL(req.url());
+    const headers = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' };
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+    const body = req.postDataJSON?.() ?? null;
+    if (req.method() === 'POST') calls.push([url.pathname, body]);
+    const json =
+      url.pathname === '/opportunities'
+        ? { ...feed, updatedAt: Date.now() }
+        : url.pathname === '/health'
+          ? { ok: true, auto: true, protect: true }
+          : url.pathname === '/keeper/ref'
+            ? { limit: -20, samples: 30, share: 0.5, windowMinutes: 30, history: [] }
+            : keeper?.(url.pathname, body, url);
+    return json
+      ? route.fulfill({ json, headers })
+      : route.fulfill({ status: 404, json: { error: 'not found' }, headers });
+  });
+  await page.route('**/api/yield/lockstep', (r) =>
+    r.fulfill({
+      json: {
+        vaults: null,
+        markets: {
+          updatedAt: Date.now(),
+          rows: [
+            {
+              asset: 'ETH',
+              venue: 'derive',
+              slug: market.slug,
+              perp: 'short',
+              expiry: settles * 1000,
+              open: true,
+              apy: 0.4,
+              apyStress: 0.1,
+              breakevenFundingApr: 0.05,
+            },
+          ],
+        },
+      },
+    }),
+  );
+  await page.route('**/api/yield/margin', (r) => r.fulfill({ json: { im: 90, mm: 67 } }));
+  const derive = [];
+  await page.route('**/api/derive/mainnet/**', async (r) => {
+    const req = r.request(),
+      method = req.url().split('/mainnet/')[1],
+      body = req.postDataJSON();
+    derive.push([method, body, req.headers()]);
+    const reply = (result) => r.fulfill({ json: { id: 'x', result } });
+    const q = market.chain.quotes.find((x) => [x.callName, x.putName].includes(body.instrument_name));
+    if (method === 'public/get_instrument')
+      return reply({
+        instrument_name: body.instrument_name,
+        amount_step: '0.01',
+        minimum_amount: '0.1',
+        tick_size: '0.1',
+        option_details: body.instrument_name.endsWith('PERP') ? null : { expiry: settles },
+      });
+    if (method === 'public/get_ticker') {
+      const call = q && body.instrument_name === q.callName;
+      const [b, a] = q
+        ? call
+          ? [q.callBid, q.callAsk]
+          : [q.putBid, q.putAsk]
+        : [market.perp.bid, market.perp.ask];
+      return reply({
+        b: String(b),
+        a: String(a),
+        B: '500',
+        A: '500',
+        I: String(market.chain.spot),
+        M: String((a + b) / 2),
+        f: '0.00001',
+      });
+    }
+    if (method === 'public/get_subaccounts') return reply({ subaccount_ids: [42] });
+    if (method === 'public/margin_watch')
+      return reply({
+        subaccount_id: 42,
+        margin_type: 'PM2',
+        currency: 'ETH',
+        subaccount_value: '20000',
+        initial_margin: '15000',
+        maintenance_margin: '16000',
+        collaterals: [{ asset_name: 'USDC', amount: '20000', mark_value: '20000' }],
+        positions,
+      });
+    if (method === 'public/get_tickers') {
+      const tick = (b, a, m) => ({
+        b: String(b),
+        a: String(a),
+        B: '500',
+        A: '500',
+        M: String(m),
+        I: String(market.chain.spot),
+      });
+      return reply({
+        tickers: Object.fromEntries(
+          market.chain.quotes.flatMap((x) => [
+            [x.callName, tick(x.callBid, x.callAsk, x.callMark)],
+            [x.putName, tick(x.putBid, x.putAsk, x.putMark)],
+          ]),
+        ),
+      });
+    }
+    if (method === 'public/get_onchain_action_history')
+      return reply({ actions: [], pagination: { num_pages: 1 } });
+    return r.fulfill({ json: { id: 'x', error: { code: 1, message: 'Not in this test: ' + method } } });
+  });
+  await injectWallets(page);
+  await page.addInitScript(
+    ([owner, key, until, watch]) => {
+      const stored = { currency: 'ETH', subaccountId: 42, sessionKey: key, expirySec: until, perpBook: true };
+      localStorage.setItem(
+        'lockstep:exec:mainnet:' + owner + ':ETH',
+        JSON.stringify({ ...stored, optionBook: true, stage: 'open' }),
+      );
+      if (watch) localStorage.setItem(watch, JSON.stringify({ id: 'watch-1', telegram: null, auto: true }));
+    },
+    [address, tradingKey, settles + 30 * 86400, auto ? 'lockstep:watch:derive:42:ETH:' + settles : null],
+  );
+  return { market, settles, calls, derive };
+}
+
+test('Yield opens through the keeper at a protected price and follows the order until it fills', async ({
+  page,
+}) => {
+  let looks = 0;
+  const job = {
+    id: 'job-1',
+    currency: 'ETH',
+    slice: 5,
+    deadline: Date.now() + 1800000,
+    limit: -20,
+    limitNet: -22,
+  };
+  let units;
+  const venue = await yieldVenue(page, {
+    keeper(path, body) {
+      if (path === '/keeper/execute') units = body.units;
+      if (path.startsWith('/keeper/execute')) {
+        const filled = path.endsWith('/status') && ++looks > 1 ? units : 0;
+        return {
+          ...job,
+          units,
+          filled,
+          left: units - filled,
+          status: filled ? 'done' : 'working',
+          ...(filled ? { watchId: 'watch-1', telegram: null } : {}),
+        };
+      }
+    },
+  });
+  await page.goto('/#yield/explore/' + venue.market.slug);
+  await connect(page);
+  const ticket = page.locator('.y-ticket').first();
+  await ticket.getByLabel('Deposit').fill('5000');
+  await ticket.getByRole('button', { name: 'Open position' }).click();
+  const panel = page.locator('#lockstep-portal');
+  await panel.getByRole('button', { name: 'Continue' }).click();
+  await expect(panel.getByRole('button', { name: 'Continue' })).toBeDisabled();
+  await panel.getByLabel('I understand the risks').check();
+  await panel.getByRole('button', { name: 'Continue' }).click();
+  await panel.getByRole('button', { name: /35%/ }).click();
+  await panel.getByRole('button', { name: 'Continue' }).click();
+  // the account's own key and margin are reused, so nothing is signed or moved
+  await panel
+    .getByRole('button', { name: /^(Start|Continue|Find|Choose)/ })
+    .last()
+    .click();
+  await panel.getByRole('radio', { name: /Subaccount #42, with money/ }).click();
+  await panel
+    .getByRole('button', { name: /^(Continue|Use|Start)/ })
+    .last()
+    .click();
+  await expect(panel).toContainText('no transaction needed');
+  await expect(panel).toContainText('at no worse than the last 30 minutes');
+  expect(venue.calls).toHaveLength(0);
+  await panel.getByRole('button', { name: 'Execute at a protected price' }).click();
+  await expect(panel.getByRole('button', { name: 'Hold to stop' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: 'Hold to stop' })).toHaveCount(0, { timeout: 10000 });
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (k) => JSON.parse(localStorage.getItem(k))?.id,
+        'lockstep:watch:derive:42:ETH:' + venue.settles,
+      ),
+    )
+    .toBe('watch-1');
+  const [[path, order]] = venue.calls;
+  expect(path).toBe('/keeper/execute');
+  const q = venue.market.chain.quotes.find((x) => x.callName === order.legs.call);
+  expect(order).toMatchObject({
+    owner: address,
+    subaccountId: 42,
+    sessionKey: tradingKey,
+    direction: 'buyFwd',
+    strike: q.strike,
+    legs: { call: q.callName, put: q.putName, perp: 'ETH-PERP' },
+    optionBook: true,
+    watch: { mode: 'auto', rollMinApy: 0.35, optionExpiry: venue.settles, capital: 5000 },
+  });
+  expect(order.units * 100).toBeCloseTo(Math.round(order.units * 100), 6);
+  expect(venue.derive.some(([method]) => /order|execute|send_rfq|transfer/.test(method))).toBe(false);
+  expect(await page.evaluate(() => window.requests.some(([, m]) => /sign|sendTransaction/i.test(m)))).toBe(false);
+});
+
+// 2 ETH long forward at the first strike of the saved market, hedged by `perp`
+function forwardPosition(perp = '-2') {
+  const feed = JSON.parse(readFileSync(new URL('./yield-market.json', import.meta.url)));
+  const q = feed.opportunities[0].chain.quotes[0];
+  const day = new Date(expiry * 1000).toISOString().slice(0, 10).replaceAll('-', '');
+  const leg = (name, amount, price) => ({
+    instrument_name: name.replace(/-\d{8}-/, '-' + day + '-'),
+    amount,
+    average_price: String(price),
+    mark_price: String(price),
+    unrealized_pnl: '1',
+    cumulative_funding: '3',
+    pending_funding: '0',
+    creation_timestamp: Date.now() - 5 * 86400000,
+  });
+  return [
+    leg(q.callName, '2', q.callMark),
+    leg(q.putName, '-2', q.putMark),
+    ...(perp === '0' ? [] : [leg('ETH-PERP', perp, feed.opportunities[0].perp.mark)]),
+  ];
+}
+
+test('Yield closes through the keeper with a price floor, and falls back to the book when asked', async ({
+  page,
+}) => {
+  let bookOnly = false;
+  const view = (more) => ({
+    id: 'job-2',
+    currency: 'ETH',
+    units: 2,
+    slice: 2,
+    deadline: Date.now() + 60000,
+    ...more,
+  });
+  const venue = await yieldVenue(page, {
+    auto: true,
+    positions: forwardPosition(),
+    keeper(path) {
+      if (path === '/keeper/status') return { id: 'watch-1', roll: null, rolling: false, autoRehedge: false };
+      if (path === '/keeper/reopen') return { roll: 0.5, rolling: false };
+      if (path === '/keeper/close') return { status: 'working', jobId: 'job-2' };
+      if (path === '/keeper/execute/book-only') bookOnly = true;
+      if (path.startsWith('/keeper/execute'))
+        return bookOnly
+          ? view({ filled: 2, left: 0, status: 'done' })
+          : view({ filled: 0.5, left: 1.5, status: 'asking' });
+    },
+  });
+  await page.goto('/#yield/portfolio');
+  await connect(page);
+  const y = page.locator('.yield-page');
+  await expect(y).toContainText('Auto-close on');
+  await y.getByRole('button', { name: 'Settings' }).click();
+  await y.getByRole('button', { name: /Reopen after expiry/ }).click();
+  await y.getByRole('button', { name: '50%', exact: true }).click();
+  await expect(y).toContainText('if APY ≥ 50%');
+  expect(venue.calls.at(-1)).toEqual(['/keeper/reopen', expect.objectContaining({ id: 'watch-1', minApy: 0.5 })]);
+
+  await y.getByRole('button', { name: 'Settings' }).click();
+  await y.getByRole('button', { name: 'Close now' }).click();
+  await expect(y).toContainText('Close everything now?');
+  await expect(y).toContainText('at the protected price');
+  expect(venue.calls.some(([path]) => path === '/keeper/close')).toBe(false);
+  await y.getByRole('button', { name: 'Close now' }).click();
+  await expect(y).toContainText('Out of quotes');
+  const [, close] = venue.calls.find(([path]) => path === '/keeper/close');
+  expect(close.id).toBe('watch-1');
+  expect(Number.isFinite(close.acceptEdge)).toBe(true);
+  await y.getByRole('button', { name: 'Use the book' }).click();
+  await expect(y).toContainText('Closed by the keeper');
+  expect(venue.calls.at(-1)).toEqual(['/keeper/execute/book-only', { id: 'job-2' }]);
+});
+
+test('Yield flags a missing perpetual and has the keeper hedge it', async ({ page }) => {
+  const venue = await yieldVenue(page, {
+    auto: true,
+    positions: forwardPosition('-1.5'),
+    keeper: (path) =>
+      path === '/keeper/rehedge'
+        ? { note: 'Reopened 0.5 ETH-PERP.', traded: 0.5 }
+        : path === '/keeper/status'
+          ? { id: 'watch-1', roll: null }
+          : null,
+  });
+  await page.goto('/#yield/portfolio');
+  await connect(page);
+  const y = page.locator('.yield-page');
+  await expect(y).toContainText('Perp missing');
+  await expect(y).toContainText('0.5 ETH of the forward is unhedged');
+  await y.getByRole('button', { name: 'Hedge', exact: true }).click();
+  await expect(y).toContainText('Reopened 0.5 ETH-PERP');
+  expect(venue.calls).toEqual([['/keeper/rehedge', { id: 'watch-1' }]]);
+  for (const width of [320, 390, 768, 1024, 1440]) {
+    await page.setViewportSize({ width, height: 800 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
 });

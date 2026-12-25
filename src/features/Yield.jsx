@@ -1,8 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { accountStore } from '../terminal/stores.js';
-import { Explore, MarketDetail, DerivePositions } from './yield/Markets.jsx';
+import { Explore, MarketDetail } from './yield/Markets.jsx';
 import { Stats } from './yield/Stats.jsx';
-import { Vaults, VaultDetail, Holding } from './yield/Vaults.jsx';
+import { Vaults, VaultDetail } from './yield/Vaults.jsx';
 import '../styles/yield.css';
 
 function Guide() {
@@ -18,7 +18,7 @@ function Guide() {
           </p>
           <p>
             For queued deposits, return after settlement to claim shares. Withdraw by entering shares, then claim
-            USDC after the curator settles the request. Check pending actions in Portfolio.
+            USDC after the curator settles the request. Open positions and vault balances are on Home.
           </p>
         </section>
         <section className="y-box">
@@ -28,8 +28,28 @@ function Guide() {
             price movement. Funding changes over time and can fall short of trading costs.
           </p>
           <p>
-            Derive quotes use your portfolio margin account. Review all three prices and the maximum fee before
-            signing. Positions require monitoring. The perpetual can stay open after the options expire.
+            Positions open in your own Derive or Paradex account. On Derive, orders fill in slices at the better of
+            a market maker&apos;s quote and the order book, never below the median price of the last 30 minutes.
+            They can fill in part. What fills stays hedged.
+          </p>
+        </section>
+        <section className="y-box">
+          <h2>Trading key</h2>
+          <p>
+            You register a key that can trade one Derive account and can&apos;t withdraw. It is stored in this
+            browser. The Lockstep keeper uses a copy to work your order. With auto-close on, it keeps that copy
+            until the position ends.
+          </p>
+          <p>You can turn auto-close off on Home, which deletes the keeper&apos;s copy.</p>
+        </section>
+        <section className="y-box">
+          <h2>Closing</h2>
+          <p>
+            With auto-close, the keeper closes the perpetual while the options settle. It can also reopen above an
+            APY you choose. With alerts only, you close the perpetual yourself or it stays open unhedged.
+          </p>
+          <p>
+            Close now sells the forward back in slices with a price floor. What doesn&apos;t fill stays hedged.
           </p>
         </section>
       </div>
@@ -83,7 +103,7 @@ export default function Yield({ hash, terminal }) {
   }, [refresh]);
 
   const v = data?.vaults?.rows.find((v) => v.slug === slug);
-  const row = [...(data?.markets?.rows || []), ...(data?.markets?.hedges || [])].find((r) => r.slug === slug);
+  const row = data?.markets?.rows.find((r) => r.slug === slug);
   const missing = (
     <p role="status">
       This listing is currently unavailable. <a href={'#yield/' + section}>Back to listings</a>
@@ -97,7 +117,6 @@ export default function Yield({ hash, terminal }) {
             ['vaults', 'Vaults'],
             ['explore', 'Explore'],
             ['stats', 'Stats'],
-            ['portfolio', 'Portfolio'],
             ['guide', 'How it works'],
           ].map(([key, label]) => (
             <a
@@ -117,30 +136,6 @@ export default function Yield({ hash, terminal }) {
         <Guide />
       ) : section === 'stats' ? (
         <Stats feed={data} feedLoading={loading} refresh={refresh} />
-      ) : section === 'portfolio' ? (
-        <>
-          <h1>Portfolio</h1>
-          <p>Vault shares, unsettled requests and Derive positions for your connected wallet.</p>
-          {owner ? (
-            <>
-              <div className="y-columns">
-                {data?.vaults?.rows.map((v) => (
-                  <Holding key={owner + v.slug} v={v} owner={owner} />
-                ))}
-              </div>
-              {(!data?.vaults || data.vaults.partial) && <p>Some vault balances are unavailable.</p>}
-              <DerivePositions key={owner} owner={owner} />
-            </>
-          ) : (
-            <div className="y-box y-empty">
-              <h2>Your positions in one place</h2>
-              <p>Connect the wallet you used for your vaults and trades.</p>
-              <button className="y-primary" disabled={!terminal} onClick={terminal?.connect}>
-                Connect wallet
-              </button>
-            </div>
-          )}
-        </>
       ) : !data ? (
         <p className="y-box" role="status">
           {loading ? 'Loading vaults and markets…' : 'Lockstep data is unavailable. Try refreshing.'}

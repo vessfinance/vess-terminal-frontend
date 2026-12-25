@@ -85,6 +85,7 @@ export const median = (values) => {
   return !s.length ? null : s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 };
 
+// The median leaves out markets priced below zero, which are closed in practice.
 // The best market for each asset and venue, open ones first. `covered`: 7-day funding is on the paying side of breakeven.
 export function marketNow(rows) {
   const best = new Map();
@@ -100,5 +101,11 @@ export function marketNow(rows) {
     return r.perp === 'short' ? d7 > r.breakevenFundingApr : d7 < r.breakevenFundingApr;
   });
   const assets = open.filter((r, i) => open.findIndex((x) => x.asset === r.asset) === i);
-  return { all, open, assets, covered: covered.length, median: median(open.map((r) => r.apy)) };
+  return {
+    all,
+    open,
+    assets,
+    covered: covered.length,
+    median: median(open.map((r) => r.apy).filter((x) => x > 0)),
+  };
 }
