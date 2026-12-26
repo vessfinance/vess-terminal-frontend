@@ -3,7 +3,7 @@ import { useState, useSyncExternalStore } from 'react';
 import { accountStore, activityStore, holdingsStore } from '../../terminal/stores.js';
 import { dollars, money, shortDate } from '../../terminal/format.js';
 import Coin from '../../components/Coin.jsx';
-import { Go, Result } from '../../components/ui.jsx';
+import { Bone, Go, Result } from '../../components/ui.jsx';
 import { sample } from './sample.js';
 
 const useStore = (s) => useSyncExternalStore(s.subscribe, s.get);
@@ -241,7 +241,7 @@ export default function Home({ view, terminal }) {
         <div>
           <span className="caption">Net worth</span>
           <div className="figure" id="hNet">
-            <strong>{loading ? <span className="pf-shimmer" /> : dollars(shown.net)}</strong>
+            <strong>{loading ? <Bone /> : dollars(shown.net)}</strong>
           </div>
           <div className="under">
             <span>
@@ -255,18 +255,31 @@ export default function Home({ view, terminal }) {
         </div>
         <div>
           <span className="caption">Profit</span>
-          <Result bad={!loading && shown.profit < 0}>
-            {loading ? '—' : shown.profit == null ? '—' : signed(shown.profit)}
+          <Result loading={loading} bad={!loading && shown.profit < 0}>
+            {loading ? '' : shown.profit == null ? '—' : signed(shown.profit)}
           </Result>
           <div className="under">
             <span>
-              {loading
-                ? '\u00a0'
-                : shown.profitNote || (shown.profit == null ? 'No open trades' : 'On open trades')}
+              {loading ? (
+                <Bone w="7em" />
+              ) : (
+                shown.profitNote || (shown.profit == null ? 'No open trades' : 'On open trades')
+              )}
             </span>
           </div>
         </div>
       </div>
+      {loading && info?.days > 1 && (
+        <div className="worth" aria-hidden="true">
+          <div className="plot">
+            <Bone kind="curve" />
+          </div>
+          <div className="dates">
+            <Bone w="3em" />
+            <Bone w="3em" />
+          </div>
+        </div>
+      )}
       {!loading && shown.history.length > 1 && <Chart values={shown.history} end={Date.now()} />}
       {!loading && <Foot owner={owner} info={info} terminal={terminal} />}
       {!loading &&
@@ -290,10 +303,23 @@ export default function Home({ view, terminal }) {
           <span />
         </div>
         {loading
-          ? [0, 1, 2, 3, 4].map((i) => (
-              <div className="holding" key={i}>
-                <span className="pf-shimmer" />
-                <span className="pf-shimmer" />
+          ? // What each place is called is known. Only the money is not.
+            [...Object.entries(PLACES), ['Wallet', [, 'Everything not in use']]].map(([name, [, hint]], i) => (
+              <div className="holding" key={name}>
+                <span>
+                  <b>{name}</b>
+                  <small>{hint}</small>
+                </span>
+                <span>
+                  <Bone w={['4em', '3.4em', '4em', '3em', '4.4em'][i]} />
+                </span>
+                <span>
+                  <Bone w="100%" />
+                </span>
+                <span>
+                  <Bone w="3.4em" />
+                </span>
+                <span />
               </div>
             ))
           : shown.groups.map((g) => (

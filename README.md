@@ -84,6 +84,12 @@ Trading keys are stored in this browser. The keeper receives a copy to work an o
 
 The browser tests mock the keeper and the venue and check the exact orders sent. No live order was placed.
 
+## While data loads
+
+A page shows the shape of what is coming, never "Loading", a dash or a made-up $0. `Bone` and `Skeleton` in
+`src/components/ui.jsx` draw it, and `bone()` in `src/terminal/shared.js` does the same for the parts a module fills by
+itself. Give a shape the size of the real thing, so nothing moves when the data arrives.
+
 ## Test without funds
 
 ```sh

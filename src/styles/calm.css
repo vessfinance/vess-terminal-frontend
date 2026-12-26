@@ -479,6 +479,7 @@ select.unit {
   gap: 20px;
 }
 .part-head h2 {
+  min-width: 0;
   margin: 0;
   font-size: 23px;
   font-weight: 500;
@@ -1410,7 +1411,7 @@ a.holding:hover b {
   background: rgb(var(--tone) / 0.1);
   overflow: hidden;
 }
-.share > i > i {
+.share > i > i:not(.bone) {
   display: block;
   height: 100%;
   border-radius: 5px;
@@ -2229,9 +2230,9 @@ button.line[aria-pressed='true'] > :last-child {
   gap: 16px;
   margin: 26px 0 0;
   padding: 16px 18px;
-  border: 1px solid rgb(var(--coral) / 0.45);
+  border: 1px solid rgb(var(--over) / 0.45);
   border-radius: 18px;
-  background: rgb(var(--coral) / 0.07);
+  background: rgb(var(--over) / 0.07);
 }
 .need > div {
   flex: 1;
@@ -2332,6 +2333,117 @@ button.line[aria-pressed='true'] > :last-child {
   }
 }
 
+/* what is still loading: the shape of what comes, with one soft light passing over all of it */
+:root {
+  --bone: rgb(var(--tone) / 0.115);
+  --bone-lit: rgb(var(--tone) / 0.25);
+}
+[data-theme='light'] {
+  --bone: rgb(var(--tone) / 0.11);
+  --bone-lit: rgb(var(--tone) / 0.03);
+}
+.bone {
+  display: inline-block;
+  width: 6em;
+  max-width: 100%;
+  height: 0.66em;
+  border-radius: 0.26em;
+  /* Fixed to the window, so the light crosses the page once instead of flickering in every shape. */
+  background: linear-gradient(100deg, var(--bone) 43%, var(--bone-lit) 50%, var(--bone) 57%) 0 0 / 200vw 100vh
+    fixed;
+  animation:
+    appear 0.35s 0.12s ease-out both,
+    pass 2.6s -1.2s linear infinite;
+}
+@keyframes pass {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 200vw 0;
+  }
+}
+.figure .bone,
+.totals .bone {
+  width: 2.5em;
+  height: 0.6em;
+  border-radius: 0.17em;
+}
+.totals p .bone {
+  height: 0.66em;
+  border-radius: 0.26em;
+}
+.bone.round {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+}
+.bone.pill {
+  width: 270px;
+  height: 64px;
+  border-radius: 32px;
+}
+@media (max-width: 760px) {
+  .bone.pill {
+    width: 100%;
+  }
+}
+.holding .bone[style*='100%'] {
+  height: 4px;
+}
+.share > i > .bone {
+  display: block;
+  height: 100%;
+}
+span.text {
+  display: flex;
+  align-items: center;
+}
+/* Charts wait as a faint drawing of themselves. */
+.bone.bars,
+.bone.curve {
+  position: absolute;
+  inset: 9% 0 12%;
+  width: 100%;
+  height: auto;
+  border-radius: 0;
+  mask: url('./wait-candles.svg') 0 0 / 100% 100% no-repeat;
+}
+.bone.curve {
+  mask-image: url('./wait-line.svg');
+}
+.t-wait {
+  pointer-events: none;
+}
+.sw-side,
+.sw-route .tool span,
+.sw-route dd:has(.bone) {
+  min-width: 0;
+}
+.plot-none {
+  position: relative;
+}
+.dial input:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+.assets button:disabled,
+.terms button:disabled,
+.pick button:disabled {
+  cursor: default;
+}
+/* What was waited for fades in where its shape was. */
+.figure.result strong,
+.markets > .line,
+.held,
+a.holding {
+  animation: appear 0.35s ease-out;
+}
+.leaving * {
+  animation: none !important;
+}
+
 /* movement: one curve, short, and only where something changed */
 :root {
   --ease: cubic-bezier(0.32, 0.1, 0.16, 1);
@@ -2400,7 +2512,7 @@ summary,
     width: 0;
   }
 }
-.share > i > i {
+.share > i > i:not(.bone) {
   animation: grow 0.9s cubic-bezier(0.33, 1, 0.68, 1);
   transition: width 0.4s var(--ease);
 }
@@ -2462,16 +2574,37 @@ dialog:not([open])::backdrop {
   }
 }
 
-/* dark and light melt into each other */
+/* the new colours spread from the button over the old page */
 .turning,
 .turning *,
 .turning *::before,
 .turning *::after {
   transition: none !important;
 }
-::view-transition-old(root),
+@keyframes spread {
+  from {
+    clip-path: circle(0 at var(--turn-x) var(--turn-y));
+  }
+  to {
+    clip-path: circle(var(--turn-r) at var(--turn-x) var(--turn-y));
+  }
+}
+::view-transition-old(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
 ::view-transition-new(root) {
-  animation-duration: 0.32s;
+  animation: spread 0.7s cubic-bezier(0.45, 0, 0.2, 1) both;
+  mix-blend-mode: normal;
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    rotate: -90deg;
+  }
+}
+.turning .theme svg {
+  animation: rise 0.6s var(--ease);
 }
 
 @media (prefers-reduced-motion: reduce) {

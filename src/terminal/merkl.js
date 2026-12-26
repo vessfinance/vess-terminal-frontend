@@ -8,11 +8,8 @@ export function hasMerkl(r) {
 }
 async function merklRewards(owner) {
   if (!/^0x[0-9a-f]{40}$/i.test(owner)) throw Error('Invalid wallet');
-  const chains = await apiJson('https://api.merkl.xyz/v4/users/' + owner.toLowerCase() + '/rewards/summary', {
-    credentials: 'omit',
-    referrerPolicy: 'no-referrer',
-    cache: 'no-store',
-  });
+  // Merkl does not answer browsers, so the backend asks.
+  const chains = await apiJson('/api/merkl/rewards?owner=' + owner.toLowerCase(), { cache: 'no-store' });
   const rows = [];
   for (const { chain, rewards } of chains) {
     if (!Number.isSafeInteger(chain.id) || chain.id <= 0 || !Array.isArray(rewards))

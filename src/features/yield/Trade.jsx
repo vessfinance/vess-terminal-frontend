@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Facts, Fold, Go } from '../../components/ui.jsx';
+import { Bone, Facts, Fold, Go } from '../../components/ui.jsx';
 import { Reveal } from '../../components/motion.jsx';
 import { dollars, shortDate } from '../../terminal/format.js';
 import { initialParams, useOpportunities, useStrategy } from '../../lockstep-host';
@@ -103,14 +103,16 @@ export default function Trade({ row, history, stale: delayed, owner, terminal, a
   const paused = ready && calc.gate?.open === false;
   const derive = row.venue === 'derive';
 
+  // Everything but the figures is known before the live prices are.
+  const waiting = !ready && !error && !data;
   let note,
     off = true;
   if (!ready)
     note = error
       ? 'Live prices are unavailable. Trying again.'
-      : data
-        ? 'This market cannot open right now.'
-        : 'Loading live prices.';
+      : waiting
+        ? ''
+        : 'This market cannot open right now.';
   else if (paused || !row.open)
     note = 'Funding this week does not cover the cost, so it is closed for new positions. Pick another market.';
   else if (stale) note = 'Prices are delayed. Trading opens again when they update.';
@@ -132,6 +134,11 @@ export default function Trade({ row, history, stale: delayed, owner, terminal, a
   const Panel = derive ? ExecutePanel : ParadexExecutePanel;
   return (
     <>
+      {waiting && (
+        <span className="text after">
+          <Bone w="15em" />
+        </span>
+      )}
       {ready && (
         <>
           <button type="button" className="text after" aria-expanded={more} onClick={() => setMore(!more)}>
@@ -176,32 +183,43 @@ export default function Trade({ row, history, stale: delayed, owner, terminal, a
               />
             </div>
           </Fold>
-          <div className="term">
-            <span className="caption">On {ends}</span>
-            <div className="terms" role="group" aria-label={'On ' + ends}>
-              {[
-                ['close', 'Close it for me', 'Back to USDC'],
-                ['reopen', 'Close and reopen', 'When APY is above ' + REOPEN * 100 + '%'],
-                ['self', 'I close it myself', 'You get an alert'],
-              ].map(([key, title, small]) => (
-                <button
-                  type="button"
-                  key={key}
-                  aria-pressed={end === key}
-                  disabled={busy}
-                  onClick={() => setEnd(key)}
-                >
-                  {title}
-                  <small>{small}</small>
-                </button>
-              ))}
-            </div>
-          </div>
         </>
+      )}
+      {(ready || waiting) && (
+        <div className="term">
+          <span className="caption">On {ends}</span>
+          <div className="terms" role="group" aria-label={'On ' + ends}>
+            {[
+              ['close', 'Close it for me', 'Back to USDC'],
+              ['reopen', 'Close and reopen', 'When APY is above ' + REOPEN * 100 + '%'],
+              ['self', 'I close it myself', 'You get an alert'],
+            ].map(([key, title, small]) => (
+              <button
+                type="button"
+                key={key}
+                aria-pressed={end === key}
+                disabled={busy || waiting}
+                onClick={() => setEnd(key)}
+              >
+                {title}
+                <small>{small}</small>
+              </button>
+            ))}
+          </div>
+        </div>
       )}
       <div className="foot">
         <div className="say">
-          <p role="status">{note}</p>
+          <p role="status">
+            {waiting ? (
+              <>
+                <Bone w="88%" />
+                <span className="sr-only">Loading live prices.</span>
+              </>
+            ) : (
+              note
+            )}
+          </p>
           {derive && owner && row.open && !delayed && row.quote && row.future && (
             <button
               type="button"

@@ -25,7 +25,7 @@ import { glowFor } from "../../lockstep-host/pieces.jsx";
 import { TopMarkets } from "../../lockstep-host/pieces.jsx";
 import { VENUE_BRAND, VenueLogo } from "../components/VenueLogo";
 import { FundingBridge } from "../components/FundingBridge";
-import { ShareButton } from "../../lockstep-host/pieces.jsx";
+import { Bone, ShareButton, Skeleton } from "../../lockstep-host/pieces.jsx";
 import { HoldButton } from "../components/HoldButton";
 import { bookOnlyJob, cancelJob, jobStatus, type JobView } from "../lib/protectClient";
 import { cachedTrades, loadQuotes, optionFills, quoteFor, realizedApy, type ClosedPosition } from "../lib/closed";
@@ -644,7 +644,7 @@ function EmptyPositions({ loaded, loading, inVaults }: { loaded: boolean; loadin
   if (!loaded) {
     return (
       <div className="rounded-[28px] border border-dashed border-line px-7 py-10 text-center text-text-2">
-        {loading ? "Reading your positions…" : "Load a venue above to see its positions."}
+        {loading ? <Skeleton rows={1} icon label="Reading your positions." /> : "Load a venue above to see its positions."}
       </div>
     );
   }
@@ -698,7 +698,7 @@ function Accounts({ loads, onLoad, onRefresh }: { loads: Record<BasisVenue, Load
                 {BASIS_VENUES[v.id].name}
               </span>
               <span className={`num text-text-2 ${a ? "" : "sm:col-span-3"}`}>
-                {a ? (v.id === "derive" ? `Subaccount #${a.id}` : `${a.id.slice(0, 6)}…${a.id.slice(-4)}${a.marginMode ? `, ${a.marginMode === "portfolio" ? "portfolio" : "cross"} margin` : ""}`) : l.state === "done" ? "No account for this wallet" : l.state === "error" ? <span className="text-bad">{l.error}</span> : l.state === "loading" ? "Loading…" : `Not loaded. ${v.how}, no gas`}
+                {a ? (v.id === "derive" ? `Subaccount #${a.id}` : `${a.id.slice(0, 6)}…${a.id.slice(-4)}${a.marginMode ? `, ${a.marginMode === "portfolio" ? "portfolio" : "cross"} margin` : ""}`) : l.state === "done" ? "No account for this wallet" : l.state === "error" ? <span className="text-bad">{l.error}</span> : l.state === "loading" ? <Bone w="8em" /> : `Not loaded. ${v.how}, no gas`}
               </span>
               {a && <span className="num text-text">{usd(a.equity, 2)}</span>}
               {a && <MarginBar a={a} />}

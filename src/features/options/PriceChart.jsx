@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { chartTools, INDICATORS } from '../../terminal/chartTools.js';
 import { chartColors } from '../../terminal/theme.js';
 import { candles, SPANS } from '../../terminal/optionChart.js';
+import { Bone } from '../../components/ui.jsx';
 import { price } from './common.js';
 
 const decimals = (p) => Math.max(0, Math.min(8, 4 - Math.floor(Math.log10(p || 1))));
@@ -219,13 +220,17 @@ export default function PriceChart({ asset, spot, exp, swing, put, lines, target
           O {f(ohlc.open)} H {f(ohlc.high)} L {f(ohlc.low)} C {f(ohlc.close)}
         </p>
       )}
-      {state && (
+      {state === 'loading' && (
+        <>
+          <Bone kind="bars" />
+          <span className="sr-only" role="status">
+            Loading prices.
+          </span>
+        </>
+      )}
+      {state && state !== 'loading' && (
         <p className="candles-note" role="status">
-          {state === 'loading'
-            ? 'Loading prices.'
-            : state === 'none'
-              ? 'No price history for ' + asset + '.'
-              : 'Prices could not be loaded. Trying again.'}
+          {state === 'none' ? 'No price history for ' + asset + '.' : 'Prices could not be loaded. Trying again.'}
         </p>
       )}
     </div>

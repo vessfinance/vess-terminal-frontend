@@ -21,7 +21,8 @@ const reloadTerminal = {
 };
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), 'VESS_');
-  const proxy = { '/api': { target: env.VESS_API_URL || 'http://127.0.0.1:3000', changeOrigin: true } };
+  const backend = { target: env.VESS_API_URL || 'http://127.0.0.1:3000', changeOrigin: true };
+  const proxy = { '/api': backend, '/health': backend };
   return {
     plugins: [
       react(),

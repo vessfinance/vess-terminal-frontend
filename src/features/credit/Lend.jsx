@@ -2,9 +2,10 @@ import { Reveal } from '../../components/motion.jsx';
 import { useState } from 'react';
 import { accountStore, depositsStore, fundsStore, lendStore } from '../../terminal/stores.js';
 import { dollars, fmtUsd, money, pct, shortDate } from '../../terminal/format.js';
-import { Amount, Examples, Go, Head, Line, Result, Section, setAmount } from '../../components/ui.jsx';
+import { Amount, Bone, Examples, Go, Head, Line, Result, Section, setAmount } from '../../components/ui.jsx';
 import Picker from '../../components/Picker.jsx';
 import { choices, short, useStore, worth } from './common.js';
+import Empty from './Empty.jsx';
 import Need, { needAction } from '../../components/Need.jsx';
 import Term, { Dated, useDated } from './Term.jsx';
 import Markets from './Markets.jsx';
@@ -25,7 +26,6 @@ const rewards = (r) =>
 
 function why(s, owner) {
   const { selected, symbol, held, amount } = s;
-  if (s.pending) return 'Loading vaults.';
   if (!selected) return '';
   if (s.term) return 'The rate cannot change until ' + shortDate(selected.expiry) + '.';
   if (s.picked) return 'You picked ' + vaultName(selected) + '.';
@@ -124,6 +124,7 @@ export default function Lend({ view, actions }) {
         <div>
           <span className="caption">You can earn</span>
           <Result
+            loading={s.pending}
             bad={usd < 0}
             unit={<span className="unit-text">{hold ? 'by ' + shortDate(r.expiry) : 'a year'}</span>}
           >
@@ -131,17 +132,28 @@ export default function Lend({ view, actions }) {
           </Result>
           <div className="under">
             <span>
-              {!(r && amount > 0)
-                ? ' '
-                : hold
-                  ? pct(r.apy) + ' a year, fixed' + (s.quote?.busy ? '. Getting a price' : '')
-                  : pct(r.apy) + ' APY' + (stable ? '' : ', paid in ' + symbol)}
+              {s.pending ? (
+                <Bone w="7em" />
+              ) : !(r && amount > 0) ? (
+                ' '
+              ) : hold ? (
+                pct(r.apy) + ' a year, fixed' + (s.quote?.busy ? '. Getting a price' : '')
+              ) : (
+                pct(r.apy) + ' APY' + (stable ? '' : ', paid in ' + symbol)
+              )}
             </span>
           </div>
         </div>
       </div>
       {need && <Need need={need} busy={s.busy} onBring={act.fund} onGas={actions.need.gas} />}
-      <Term label="You take it out" terms={s.terms} value={s.term} any={s.any} onChange={(key) => act.term(key)} />
+      <Term
+        loading={s.pending && 8}
+        label="You take it out"
+        terms={s.terms}
+        value={s.term}
+        any={s.any}
+        onChange={(key) => act.term(key)}
+      />
       <Markets
         id="lendRoute"
         title={'Where ' + symbol + ' earns'}
@@ -152,15 +164,14 @@ export default function Lend({ view, actions }) {
           s.term ? 'Market size' : 'Withdrawable',
           s.term ? 'Fixed rate' : 'APY',
         ]}
+        loading={s.pending && { label: 'Loading vaults.' }}
         why={why(s, owner)}
         rows={rows}
         chosen={r && keyOf(r)}
         empty={
-          s.pending
-            ? ''
-            : s.merkl
-              ? 'No vault with rewards fits this amount.'
-              : 'No vault fits this amount. Try a smaller one or another network.'
+          s.merkl
+            ? 'No vault with rewards fits this amount.'
+            : 'No vault fits this amount. Try a smaller one or another network.'
         }
         tools={
           <>
@@ -182,32 +193,31 @@ export default function Lend({ view, actions }) {
       />
       <div className="foot">
         <p className={hold && (s.quote?.error || usd < 0) ? 'caution' : ''}>
-          {!r
-            ? ''
-            : hold
-              ? s.quote?.error ||
-                (usd < 0
-                  ? 'Fees cost more than this earns by then. Try a larger amount or a later date.'
-                  : r.fixed
-                    ? 'Lent on Morpho Midnight. You can leave early at the market price.'
-                    : 'Backed by ' +
-                      r.market.replace(/^PT-/, '') +
-                      '. You can sell before ' +
-                      shortDate(r.expiry) +
-                      ' at the market price.')
-              : s.better
-                ? vaultName(s.top) +
-                  ' on ' +
-                  s.top.chain +
-                  ' pays ' +
-                  money(s.better) +
-                  ' more a year, after a bridge.'
-                : (r.protocol === 'Morpho'
-                    ? 'Your ' + symbol + ' goes into ' + r.market
-                    : 'Your ' + symbol + ' goes to ' + r.protocol) +
-                  ' on ' +
-                  r.chain +
-                  '. Withdraw any time, up to what is withdrawable.'}
+          {s.pending ? (
+            <Bone w="88%" />
+          ) : !r ? (
+            ''
+          ) : hold ? (
+            s.quote?.error ||
+            (usd < 0
+              ? 'Fees cost more than this earns by then. Try a larger amount or a later date.'
+              : r.fixed
+                ? 'Lent on Morpho Midnight. You can leave early at the market price.'
+                : 'Backed by ' +
+                  r.market.replace(/^PT-/, '') +
+                  '. You can sell before ' +
+                  shortDate(r.expiry) +
+                  ' at the market price.')
+          ) : s.better ? (
+            vaultName(s.top) + ' on ' + s.top.chain + ' pays ' + money(s.better) + ' more a year, after a bridge.'
+          ) : (
+            (r.protocol === 'Morpho'
+              ? 'Your ' + symbol + ' goes into ' + r.market
+              : 'Your ' + symbol + ' goes to ' + r.protocol) +
+            ' on ' +
+            r.chain +
+            '. Withdraw any time, up to what is withdrawable.'
+          )}
         </p>
         <Go
           id="lendGo"
@@ -232,7 +242,7 @@ function Deposits({ owner, act, actions }) {
       {!owner ? (
         <p className="why">Connect your wallet to see and manage them here.</p>
       ) : !list.length && !dated.length ? (
-        <p className="why">{scanning ? 'Checking every network.' : 'Nothing deposited yet.'}</p>
+        <Empty scanning={scanning}>Nothing deposited yet.</Empty>
       ) : (
         <>
           <Head columns={['Vault', 'Platform', 'Network', 'Balance', 'APY']} />

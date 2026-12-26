@@ -10,8 +10,13 @@ export default function ThemeButton() {
   const light = useSyncExternalStore(themeStore.subscribe, themeStore.get) === 'light',
     label = light ? 'Dark mode' : 'Light mode';
   return (
-    <button type="button" className="theme" aria-label={label} onClick={switchTheme}>
-      <svg viewBox="0 0 20 20" aria-hidden="true">
+    <button
+      type="button"
+      className="theme"
+      aria-label={label}
+      onClick={(e) => switchTheme(e.currentTarget.firstChild)}
+    >
+      <svg viewBox="0 0 20 20" aria-hidden="true" key={label}>
         <path d={light ? MOON : SUN} />
       </svg>
       <span>{label}</span>

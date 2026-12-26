@@ -8,6 +8,7 @@ const saved = () => {
     return null;
   }
 };
+let turning;
 let theme = saved() === 'light' ? 'light' : 'dark';
 const apply = () => (document.documentElement.dataset.theme = theme);
 apply();
@@ -19,7 +20,8 @@ export const themeStore = {
     return () => listeners.delete(fn);
   },
 };
-export function switchTheme() {
+// `from` is the button, where the new colours start.
+export function switchTheme(from) {
   theme = theme === 'light' ? 'dark' : 'light';
   try {
     localStorage.setItem(KEY, theme);
@@ -30,12 +32,19 @@ export function switchTheme() {
     apply();
     listeners.forEach((fn) => fn());
   };
-  // The whole page melts over in one go, instead of every part changing on its own.
+  // The new colours spread over the whole page from the button, instead of every part changing on its own.
   if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return change();
-  document.documentElement.classList.add('turning');
-  document
-    .startViewTransition(change)
-    .finished.finally(() => document.documentElement.classList.remove('turning'));
+  const root = document.documentElement,
+    box = from?.getBoundingClientRect?.(),
+    x = box ? box.left + box.width / 2 : 0,
+    y = box ? box.top + box.height / 2 : innerHeight;
+  root.style.setProperty('--turn-x', x + 'px');
+  root.style.setProperty('--turn-y', y + 'px');
+  root.style.setProperty('--turn-r', Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y)) + 'px');
+  root.classList.add('turning');
+  const turn = (turning = document.startViewTransition(change));
+  // A second click takes over from the first one.
+  turn.finished.catch(() => {}).finally(() => turn === turning && root.classList.remove('turning'));
 }
 
 // Charts are drawn on a canvas, which cannot read CSS variables.

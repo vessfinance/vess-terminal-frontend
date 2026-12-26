@@ -290,7 +290,7 @@ function renderChainPicker() {
       value: o.v,
       label: o.t,
       network: +o.v,
-      rate: o.rate != null ? (o.v ? 'from ' : 'cheapest ') + pct(o.rate) : 'No market',
+      rate: o.rate != null ? (o.v ? 'from ' : 'cheapest ') + pct(o.rate) : data.loans.length ? 'No market' : '',
     })),
     cur.v,
   );
@@ -309,8 +309,9 @@ async function load() {
   clearTimeout(ratesTimer);
   try {
     const next = await apiJson('/api/rates');
-    ratesUnavailable = false;
     if (!Array.isArray(next.rates)) throw new Error(next.error?.message || 'Invalid rates response');
+    ratesUnavailable = false;
+    ratesAt = Date.now();
     const ptArrived = (!data.pt?.length && next.pt?.length) || (!data.pts?.length && next.pts?.length);
     if (terminalState.account && !data.rates.length && next.rates.length) features.homeDirty?.();
     // Only markets whose contracts this build knows can be used, so only those are listed.
@@ -358,7 +359,8 @@ async function load() {
     sourceStatus();
   } finally {
     loadingRates = false;
-    const delay = data.pending?.length ? 3000 : 60_000;
+    // A server that restarts is back within seconds.
+    const delay = ratesUnavailable ? 5000 : data.pending?.length ? 3000 : 60_000;
     ratesTimer = setTimeout(() => document.visibilityState === 'visible' && load(), delay);
   }
 }
@@ -1191,22 +1193,37 @@ function activateView(v, changed) {
   if (changed && v !== 'options' && op.timer) renderOptions();
   renderActive(v);
 }
-let ratesUnavailable = false;
+let ratesUnavailable = false,
+  ratesAt = 0;
+const TOO_OLD = 10 * 60_000;
+// What each source feeds, and how the page calls it.
+const FEEDS = {
+  'Tenor fixed': ['Tenor', ['borrow', 'lend']],
+  'Pendle PT': ['Pendle', ['pt']],
+  'Pendle markets': ['Pendle', ['pt']],
+  'Morpho vaults': ['Morpho', ['lend']],
+  Merkl: [],
+};
+const listed = (names) => new Intl.ListFormat('en', { type: 'conjunction' }).format(new Set(names));
+// Only what changes a decision on this page: missing data, or data too old to rely on. The rest is in the log.
 function sourceStatus() {
   const view = document.body.dataset.view;
   const messages = [];
-  if (['borrow', 'lend', 'pt', 'fixed', 'lev', 'home'].includes(view)) {
-    if (ratesUnavailable) messages.push('Rates unavailable. Check current terms before signing.');
-    if (data.stale) messages.push('Showing rates from ' + Math.ceil(data.ageMs / 60000) + ' min ago.');
-    for (const key of Object.keys(data.errors || {})) {
-      const section = key === 'Pendle PT' ? 'pt' : key === 'Tenor fixed' ? 'fixed' : 'core';
-      if (view === 'home' || view === section || (['borrow', 'lend', 'lev'].includes(view) && section === 'core'))
-        messages.push(key + ' unavailable. Previous data may still appear.');
-    }
+  if (['borrow', 'lend', 'pt', 'lev'].includes(view)) {
+    const age = (data.ageMs || 0) + (ratesAt && Date.now() - ratesAt);
+    if (ratesUnavailable && !data.rates.length) messages.push('Rates could not be loaded. Trying again.');
+    else if (data.rates.length && age > TOO_OLD && !data.pending?.includes('rates'))
+      messages.push('These rates are ' + Math.round(age / 60000) + ' min old. Check them again before you sign.');
+    const silent = Object.keys(data.errors || {}).flatMap((key) => {
+      const [name, views] = FEEDS[key] || [key, ['borrow', 'lend', 'lev']];
+      return views?.includes(view) ? [name] : [];
+    });
+    if (silent.length)
+      messages.push(listed(silent) + ' did not answer for a while. Those rates may be old or missing.');
   }
   if (view === 'perps') {
-    for (const key of Object.keys(pp.agg?.errors || {}))
-      messages.push((VENUES[key]?.name || key) + ' unavailable. Previous quotes may still appear.');
+    const silent = Object.keys(pp.agg?.errors || {}).map((key) => VENUES[key]?.name || key);
+    if (silent.length) messages.push(listed(silent) + ' did not answer for a while. Those prices may be old.');
   }
   statusStore.set(messages.join(' '));
 }

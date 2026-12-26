@@ -97,6 +97,13 @@ const patches = {
       '<span />',
     ],
     ['<main>', '<main className="hold-list">'],
+    // Vess draws the shape of a row while it loads
+    ['import { ShareButton } from', 'import { Bone, ShareButton, Skeleton } from'],
+    [
+      '{loading ? "Reading your positions…" : "Load a venue above to see its positions."}',
+      '{loading ? <Skeleton rows={1} icon label="Reading your positions." /> : "Load a venue above to see its positions."}',
+    ],
+    ['l.state === "loading" ? "Loading…" :', 'l.state === "loading" ? <Bone w="8em" /> :'],
     // The keeper's setting for a position is remembered per site and browser. Without this browser's key it is unknown, not
     // off, and turning it on twice would have the keeper trade twice.
     [

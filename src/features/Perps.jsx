@@ -1,5 +1,5 @@
 import TradingKey from '../components/TradingKey.jsx';
-import { Amount } from '../components/ui.jsx';
+import { Amount, Bone, Skeleton } from '../components/ui.jsx';
 import PerpManage from './PerpManage.jsx';
 
 // The trading screen, in the same column and order as Credit and Options: the choice in big words, the chart, two
@@ -44,7 +44,9 @@ export default function Perps({ view, terminal }) {
       <div className="t-top">
         <div className="drop" id="ppDD">
           <button type="button" className="picker" id="ppPickBtn" aria-haspopup="dialog" aria-expanded="false">
-            <span id="ppIcon" aria-hidden="true"></span>
+            <span id="ppIcon" aria-hidden="true">
+              <Bone kind="round" />
+            </span>
             <span id="ppCoin">ETH</span>
             <svg viewBox="0 0 12 8" aria-hidden="true">
               <path d="M1 1.5l5 5 5-5" />
@@ -77,13 +79,17 @@ export default function Perps({ view, terminal }) {
           </div>
         </div>
         <p className="t-price">
-          <span id="ppPrice">—</span>
+          <span id="ppPrice">
+            <Bone w="4.4em" />
+          </span>
           <small id="ppChange"></small>
         </p>
         <div className="drop" id="ppVenueDD">
           <button type="button" className="t-venue" id="ppVenueBtn" aria-haspopup="dialog" aria-expanded="false">
             <span>Venue</span>
-            <b id="ppVenue">—</b>
+            <b id="ppVenue">
+              <Bone w="5em" />
+            </b>
           </button>
           <div className="pop t-venues" id="ppVenuePop" hidden role="dialog" aria-label="Venues">
             <div className="t-row head">
@@ -94,7 +100,16 @@ export default function Perps({ view, terminal }) {
             <div id="ppVenues"></div>
           </div>
         </div>
-        <dl className="t-stats" id="ppStats"></dl>
+        <dl className="t-stats" id="ppStats">
+          {['24h volume', 'Open interest', 'Funding 1h'].map((name) => (
+            <div key={name}>
+              <dt>{name}</dt>
+              <dd>
+                <Bone w="3.6em" />
+              </dd>
+            </div>
+          ))}
+        </dl>
       </div>
 
       <div className="t-desk">
@@ -152,6 +167,9 @@ export default function Perps({ view, terminal }) {
           <div className="t-canvas">
             <div className="t-ohlc" id="ppOhlc"></div>
             <div id="ppTv"></div>
+            <div className="t-wait" id="ppChartWait">
+              <Bone kind="bars" />
+            </div>
           </div>
         </section>
         <section className="t-book" aria-label="Order book">
@@ -164,8 +182,26 @@ export default function Perps({ view, terminal }) {
               ['trades', 'Trades'],
             ]}
           />
-          <div className="t-level head" id="ppObHead"></div>
-          <div className="t-levels" id="ppBook"></div>
+          <div className="t-level head" id="ppObHead">
+            <span>Price</span>
+            <span>Size</span>
+            <span>Total</span>
+          </div>
+          <div className="t-levels" id="ppBook">
+            {Array.from({ length: 14 }, (_, i) => (
+              <div className="t-level" key={i} aria-hidden="true">
+                <span>
+                  <Bone w="4.4em" />
+                </span>
+                <span>
+                  <Bone w="3em" />
+                </span>
+                <span>
+                  <Bone w="3.4em" />
+                </span>
+              </div>
+            ))}
+          </div>
         </section>
       </div>
 
@@ -193,7 +229,9 @@ export default function Perps({ view, terminal }) {
             <div>
               <span className="caption">You put in</span>
               <div className="figure result" id="ppIn">
-                <strong id="ppMargin">$0</strong>
+                <strong id="ppMargin">
+                  <Bone />
+                </strong>
                 <span className="unit-text">margin</span>
               </div>
               <div className="under">
@@ -266,6 +304,9 @@ export default function Perps({ view, terminal }) {
         </div>
         <p id="ppSync" role="status" hidden></p>
         <p id="ppNone"></p>
+        <div id="ppWait" hidden>
+          <Skeleton rows={1} icon label="Loading your trades." />
+        </div>
         <table id="ppTable">
           <thead id="ppHead"></thead>
           <tbody id="ppRows"></tbody>

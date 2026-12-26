@@ -3,6 +3,7 @@ import { candles, impliedPast, rankOf, realized, worthOf } from '../../terminal/
 import { shortDate } from '../../terminal/format.js';
 import { amount, cents, day, price } from './common.js';
 import { themeStore } from '../../terminal/theme.js';
+import { Bone } from '../../components/ui.jsx';
 import Plot from './Plot.jsx';
 import PriceChart, { INDICATORS } from './PriceChart.jsx';
 
@@ -115,9 +116,16 @@ function Volatility({ s, trade, spot }) {
         <p>{say.join(' ') || ' '}</p>
         <Words label="Volatility" items={views} value={view} onPick={setView} />
       </div>
-      {!has ? (
+      {!has && !past ? (
+        <div className="plot-none">
+          <Bone kind="curve" />
+          <span className="sr-only" role="status">
+            Loading volatility.
+          </span>
+        </div>
+      ) : !has ? (
         <p className="plot-none" role="status">
-          {past ? 'Not enough prices to draw this yet.' : 'Loading volatility.'}
+          Not enough prices to draw this yet.
         </p>
       ) : view === 'time' ? (
         <Plot

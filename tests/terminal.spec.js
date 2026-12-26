@@ -76,6 +76,20 @@ async function fixtures(page) {
           underlyings: [{ u: 'ETH', idx: 2000, expiries: [expiry], contracts: 4, venues: ['derive'] }],
         });
       if (path === '/api/portfolio/tokens') return send({});
+      if (path === '/api/merkl/rewards')
+        return send([
+          {
+            chain: { id: 1, name: 'Ethereum' },
+            rewards: [
+              {
+                token: { address: '0x' + '77'.repeat(20), decimals: 6, symbol: 'MORPHO', price: 2 },
+                amount: '5000000',
+                claimed: '3000000',
+                pending: '1000000',
+              },
+            ],
+          },
+        ]);
       if (path === '/api/tenor' && url.searchParams.get('path') === '/v1/quotes')
         return send({ data: { size: { amount_at_maturity: '1010000000' }, rate: '0.06', rate_impact: '0' } });
       if (path === '/api/tenor') return send({ data: [] });
@@ -125,20 +139,6 @@ async function fixtures(page) {
           estimate: { toAmount: '50000000000000000', toAmountMin: '49000000000000000' },
         });
     }
-    if (url.hostname === 'api.merkl.xyz')
-      return send([
-        {
-          chain: { id: 1, name: 'Ethereum' },
-          rewards: [
-            {
-              token: { address: '0x' + '77'.repeat(20), decimals: 6, symbol: 'MORPHO', price: 2 },
-              amount: '5000000',
-              claimed: '3000000',
-              pending: '1000000',
-            },
-          ],
-        },
-      ]);
     if (url.hostname === 'api.routescan.io')
       return send({
         items: [
@@ -1007,7 +1007,7 @@ test('waits for balances, hides dust without changing net worth and selects a fu
   }, address);
   await page.goto('/#portfolio');
   await connect(page);
-  await expect(page.locator('#hNet .pf-shimmer')).toBeVisible();
+  await expect(page.locator('#hNet .bone')).toBeVisible();
   await expect(page.locator('#homeView')).not.toContainText('$');
   finish();
   const wallet = page.locator('[data-group="Wallet"]');
@@ -2413,12 +2413,47 @@ test('Light mode is one click away, stays after a reload and redraws the charts'
   const ground = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   await expect.poll(ground).toBe('rgb(19, 25, 22)');
   await page.locator('.side .theme').click();
+  // The new colours spread from the button that was pressed.
+  const spreading = () =>
+    page.evaluate(() =>
+      document.getAnimations().some((a) => a.animationName === 'spread' && a.playState === 'running'),
+    );
+  await expect.poll(spreading, { intervals: [20] }).toBe(true);
   await expect.poll(ground).toBe('rgb(245, 247, 243)');
+  await expect.poll(spreading).toBe(false);
+  await expect(page.locator('html')).not.toHaveClass(/turning/);
   await expect(page.locator('#ppTv canvas').first()).toBeAttached();
   await page.reload();
   await expect.poll(ground).toBe('rgb(245, 247, 243)');
   await page.locator('.side .theme').click();
   await expect.poll(ground).toBe('rgb(19, 25, 22)');
+});
+
+test('A source that fails stays off Home, and the credit pages only mention it once its data is old', async ({
+  page,
+}) => {
+  let extra = { errors: { 'Tenor fixed': 'down', Venus: 'down', Lista: 'down' } };
+  await page.route('**/api/rates', (route) => route.fulfill({ json: { ...market.rates, ...extra } }));
+  const line = page.locator('#sourceStatus');
+  await page.goto('/#home');
+  await expect(page.locator('#homeView')).toBeVisible();
+  await page.goto('/#borrow');
+  await expect(line).toHaveText(
+    'Tenor, Venus, and Lista did not answer for a while. Those rates may be old or missing.',
+  );
+  await page.goto('/#leverage');
+  await expect(line).toHaveText('Venus and Lista did not answer for a while. Those rates may be old or missing.');
+  await page.goto('/#home');
+  await expect(line).toBeHidden();
+  // Right after a restart the saved rates are old, and new ones are on their way.
+  extra = { errors: {}, stale: true, ageMs: 13 * 3600_000, pending: ['rates', 'fixed'] };
+  await page.goto('/#borrow');
+  await page.reload();
+  await expect(page.locator('.markets button.line:visible').first()).toBeVisible();
+  await expect(line).toBeHidden();
+  extra = { errors: {}, stale: true, ageMs: 25 * 60_000 };
+  await page.reload();
+  await expect(line).toContainText('These rates are 25 min old');
 });
 
 test('What opens and moves does so smoothly, and not at all when less motion is asked for', async ({ page }) => {
@@ -2883,5 +2918,70 @@ test('Yield flags a missing perpetual and has the keeper hedge it', async ({ pag
   for (const width of [320, 390, 768, 1024, 1440]) {
     await page.setViewportSize({ width, height: 800 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+});
+
+test('Home asks again by itself when a balance could not be read', async ({ page }) => {
+  let asked = 0;
+  await page.route('**/api/yield/lockstep', (route) => {
+    asked++;
+    return route.fulfill({ status: 503, json: { error: { code: 'LOCKSTEP_UNAVAILABLE', message: 'Loading' } } });
+  });
+  await injectWallets(page);
+  await page.goto('/#home');
+  await connect(page);
+  await expect(page.locator('.notice').first()).toContainText('Some balances are missing', { timeout: 30000 });
+  const first = asked;
+  await expect.poll(() => asked, { timeout: 25000 }).toBeGreaterThan(first);
+  // The figures stay on screen while it looks again.
+  await expect(page.locator('#hNet .bone')).toHaveCount(0);
+});
+
+test('A page that waits for its data shows its shape, and nothing of it is left afterwards', async ({ page }) => {
+  let arrive;
+  const data = new Promise((resolve) => (arrive = resolve));
+  await page.route('**/api/**', async (route) => {
+    await data;
+    return route.fallback();
+  });
+  const shapes = (box) => page.locator(box + ' .bone').filter({ visible: true });
+  await page.goto('/#credit');
+  await expect(shapes('#lendRoute')).not.toHaveCount(0);
+  // It says so to people who cannot see it, and no figure is made up meanwhile.
+  await expect(page.locator('#lendRoute [role=status]')).toHaveText('Loading vaults.');
+  await expect(page.locator('#lendPage .result')).not.toContainText('$');
+  const top = async (id) => Math.round((await page.locator(id).boundingBox()).y);
+  const amounts = await top('#lendPage .term');
+  // The light is one animation, and it stands still for people who asked for less motion.
+  const moving = () =>
+    page.evaluate(() => document.getAnimations().filter((a) => a.animationName === 'pass').length);
+  expect(await moving()).toBeGreaterThan(0);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  expect(await moving()).toBe(0);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  for (const [hash, box] of [
+    ['#borrow', '#borrowRoute'],
+    ['#leverage', '#levRoute'],
+    ['#perps', '.t-book'],
+    ['#options', '#optionsPage'],
+    ['#yield', '#yieldPage'],
+    ['#swap', '#swRoute'],
+  ]) {
+    await page.goto('/' + hash);
+    await expect(shapes(box)).not.toHaveCount(0);
+  }
+  await page.goto('/#credit');
+  arrive();
+  await expect(page.locator('#lendRoute')).toContainText('APY');
+  await expect(shapes('#lendPage')).toHaveCount(0);
+  // What is above did not move when the figures came.
+  expect(Math.abs((await top('#lendPage .term')) - amounts)).toBeLessThan(4);
+  for (const [hash, box] of [
+    ['#borrow', '#borrow'],
+    ['#leverage', '#levPage'],
+    ['#options', '#optionsPage .picks'],
+  ]) {
+    await page.goto('/' + hash);
+    await expect(shapes(box)).toHaveCount(0);
   }
 });

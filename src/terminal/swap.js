@@ -4,7 +4,7 @@ import { ethers } from 'ethers';
 import { venueFetch, timing, withRpc, measure, userError } from './runtime.js';
 import { LIFI_ROUTERS } from './contracts.js';
 import { esc, ERC20, FORK, switchChain, log, approve, sendTx, same, money } from './app.js';
-import { $ } from './shared.js';
+import { $, bone, showLoading } from './shared.js';
 import { terminalState } from './state.js';
 import { walletProvider, connect, signer } from './wallet.js';
 import { Funding } from './funding.js';
@@ -327,6 +327,12 @@ async function trackBridge() {
 }
 
 // ---------- render ----------
+const ROUTE = `<h3>Best route</h3><div class="tool">${bone('30px', 'round')}<span><b>${bone('5em')}</b><small>${bone('8em')}</small></span></div><dl>${['Rate', 'You get at least', 'Network fee', 'Total cost'].map((name) => `<div><dt>${name}</dt><dd>${bone('6em')}</dd></div>`).join('')}</dl>`;
+const TOKENS = Array.from(
+  { length: 8 },
+  (_, i) =>
+    `<div class="sw-it">${bone('30px', 'round')}<span><b>${bone(3 + (i % 3) + 'em')}</b><small>${bone('8em')}</small></span></div>`,
+).join('');
 const tokBtn = (side) => {
   const { chainId, token } = sw[side],
     c = chainOf(chainId);
@@ -340,10 +346,14 @@ async function renderSwap() {
   for (const id of ['swFromTok', 'swToTok', 'swGo', 'swFlip', 'swMax']) $(id).disabled = !sw.ready;
   if (!sw.ready) {
     if (!sw.initing && !sw.initFailed) return swInit();
-    $('swRoute').innerHTML = sw.initFailed
-      ? '<h3>Route unavailable</h3><p class="muted">Couldn’t load networks and tokens.</p><button type="button" class="btn" id="swRetry">Try again</button>'
-      : '<p class="muted">Loading networks and tokens…</p>';
-    if (sw.initFailed) $('swRetry').onclick = swInit;
+    if (!sw.initFailed) {
+      showLoading($('swOut'), bone('3.4em'));
+      return showLoading($('swRoute'), ROUTE);
+    }
+    $('swOut').textContent = '0';
+    $('swRoute').innerHTML =
+      '<h3>Route unavailable</h3><p class="muted">Couldn’t load networks and tokens.</p><button type="button" class="btn" id="swRetry">Try again</button>';
+    $('swRetry').onclick = swInit;
     return;
   }
   if (sw.needsQuote) {
@@ -368,8 +378,11 @@ async function renderSwap() {
   document.querySelectorAll('#swSlip button').forEach((b) => b.classList.toggle('on', +b.dataset.s === sw.slip));
   $('swFromUsd').textContent = f?.priceUSD && amt ? money(amt * +f.priceUSD) : '';
   const out = q ? +ethers.formatUnits(q.estimate.toAmount, q.action.toToken.decimals) : 0;
-  $('swOut').textContent = q ? fmtAmt(out) : '0';
-  $('swOut').classList.toggle('loading', sw.qBusy);
+  // The first answer is on its way. Later ones replace the figure that is there.
+  const finding = !q && !sw.qErr && amt > 0;
+  if (finding && sw.mode !== 'limit') showLoading($('swOut'), bone('3.4em'));
+  else $('swOut').textContent = q ? fmtAmt(out) : '0';
+  $('swOut').classList.toggle('loading', sw.qBusy && !!q);
   $('swToUsd').textContent = q?.estimate?.toAmountUSD ? money(+q.estimate.toAmountUSD) : '';
   const cross = sw.from.chainId !== sw.to.chainId;
 
@@ -425,9 +438,11 @@ async function renderSwap() {
       <b>${tr.status === 'DONE' ? 'Arrived' : tr.status === 'FAILED' ? 'Bridge failed' : 'Bridging'}</b> ${esc(tr.q.action.fromToken.symbol)} on ${esc(chainOf(tr.q.action.fromChainId)?.name || '')} to ${esc(tr.q.action.toToken.symbol)} on ${esc(chainOf(tr.q.action.toChainId)?.name || '')}
       <div class="muted" style="margin-top:4px">${esc(tr.sub || (tr.status === 'DONE' ? '' : 'Waiting for the destination chain. Usually seconds to a few minutes.'))}</div>
       ${tr.recv?.txLink ? `<a class="link" href="${esc(tr.recv.txLink)}" target="_blank" rel="noopener">View on destination explorer</a>` : ''}</div>`;
-  $('swRoute').innerHTML = !q
-    ? `<h3>Route</h3><p class="muted">${sw.qErr ? esc(sw.qErr) : !(amt > 0) ? 'Enter an amount to see the best route.' : 'Finding the best route.'}</p>${trackHtml}`
-    : `<h3>Best route</h3>
+  if (finding && !trackHtml) showLoading($('swRoute'), ROUTE);
+  else
+    $('swRoute').innerHTML = !q
+      ? `<h3>Route</h3><p class="muted">${sw.qErr ? esc(sw.qErr) : !(amt > 0) ? 'Enter an amount to see the best route.' : 'Finding the best route.'}</p>${trackHtml}`
+      : `<h3>Best route</h3>
       <div class="tool">${img(q.toolDetails?.logoURI, '', q.toolDetails?.name || q.tool)}<span><b>${esc(q.toolDetails?.name || q.tool)}</b><small>${cross ? 'Bridge' : 'Swap'}, about ${Math.max(1, Math.round((e.executionDuration || 30) / 60))} min</small></span></div>
       <dl>
         <div><dt>Rate</dt><dd>1 ${esc(f.symbol)} = ${fmtAmt(out / amt)} ${esc(t.symbol)}</dd></div>
@@ -485,7 +500,7 @@ async function renderPick() {
           `<button type="button" class="sw-it ${c.id === sw.pickChain ? 'on' : ''}" data-chain="${c.id}" aria-pressed="${c.id === sw.pickChain}">${img(networkLogo(c.id), '', c.name)}<span><b>${esc(c.name)}</b>${info.get(c.id).hint ? '<small>' + esc(info.get(c.id).hint) + '</small>' : ''}</span></button>`,
       )
       .join('') || '<small>No networks found</small>';
-  $('swToks').innerHTML = '<p class="muted" style="padding:8px">Loading tokens…</p>';
+  showLoading($('swToks'), TOKENS);
   const chain = sw.pickChain,
     list = await loadTokens(chain).catch(() => []);
   if (chain !== sw.pickChain) return;

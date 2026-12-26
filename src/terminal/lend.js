@@ -203,7 +203,7 @@ function renderLend() {
       value: o.v,
       label: o.t,
       network: +o.v,
-      rate: o.rate != null ? (o.v ? 'up to ' : 'best ') + pct(o.rate) : 'No market',
+      rate: o.rate != null ? (o.v ? 'up to ' : 'best ') + pct(o.rate) : data.rates.length ? 'No market' : '',
     })),
     cur.v,
   );

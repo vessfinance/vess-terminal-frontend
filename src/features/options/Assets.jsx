@@ -1,5 +1,6 @@
 import Coin from '../../components/Coin.jsx';
 import Picker from '../../components/Picker.jsx';
+import { Bone } from '../../components/ui.jsx';
 import { price } from './common.js';
 
 const FIRST = 4;
@@ -7,6 +8,23 @@ const FIRST = 4;
 export default function Assets({ s, act }) {
   const { unders, under } = s,
     prices = { ...s.prices, ...(s.spot > 0 && { [under]: s.spot }) };
+  // The list of assets arrives with the first prices.
+  if (s.loading && !s.error && unders.length < 2)
+    return (
+      <div className="assets" aria-hidden="true">
+        {['2.4em', '2.4em', '2.8em', '2.4em', '3em'].map((w, i) => (
+          <button type="button" key={i} disabled>
+            <Bone kind="round" />
+            <span>
+              <Bone w={w} />
+              <small>
+                <Bone w="3.4em" />
+              </small>
+            </span>
+          </button>
+        ))}
+      </div>
+    );
   if (!under || !unders.length) return null;
   let first = unders.slice(0, unders.length > FIRST + 1 ? FIRST : FIRST + 1);
   if (!first.includes(under)) first = [...first.slice(0, -1), under];

@@ -1,10 +1,10 @@
 import { useRef, useState } from 'react';
 import { useGlide } from '../../components/motion.jsx';
-import { Head, Line } from '../../components/ui.jsx';
+import { Bone, Head, Line, Skeleton } from '../../components/ui.jsx';
 
 const FIRST = 5;
 // Every market that fits, best first, with the chosen one marked. A click chooses another.
-export default function Markets({ id, title, why, columns, rows, chosen, tools, empty, tabs }) {
+export default function Markets({ id, title, why, columns, rows, chosen, tools, empty, tabs, loading }) {
   const [all, setAll] = useState(false);
   let shown = all ? rows : rows.slice(0, FIRST);
   // The choice stays in sight, also when it is not one of the first.
@@ -16,6 +16,15 @@ export default function Markets({ id, title, why, columns, rows, chosen, tools, 
     <section className="part markets" id={id} ref={list}>
       <div className="part-head">
         <h2>{title}</h2>
+        {loading?.tabs && (
+          <div className="words" aria-hidden="true">
+            {loading.tabs.map((w, i) => (
+              <button type="button" key={i} disabled>
+                <Bone w={w} />
+              </button>
+            ))}
+          </div>
+        )}
         {tabs && (
           <div className="words" role="group" aria-label={tabs.label}>
             {tabs.items.map(([value, text]) => (
@@ -32,8 +41,21 @@ export default function Markets({ id, title, why, columns, rows, chosen, tools, 
         )}
         <div className="tools">{tools}</div>
       </div>
-      <p className="why">{why}</p>
-      {shown.length > 0 ? <Head columns={columns} /> : <p className="why empty">{empty}</p>}
+      <p className="why">{loading ? <Bone w="17em" /> : why}</p>
+      {shown.length > 0 || loading ? <Head columns={columns} /> : <p className="why empty">{empty}</p>}
+      {loading && (
+        <>
+          <Skeleton
+            rows={loading.rows || FIRST}
+            icon={loading.icon}
+            detail={loading.detail}
+            label={loading.label}
+          />
+          <span className="text">
+            <Bone w="5em" />
+          </span>
+        </>
+      )}
       {shown.map(({ rowKey, ...row }) => (
         <Line
           key={rowKey}

@@ -2,21 +2,23 @@ import { ethers } from 'ethers';
 import { chainLabel } from './app.js';
 import { $ } from './shared.js';
 
-// Keyless endpoints per chain, all CORS-enabled (checked 2026-11), first = primary, second = fallback.
+// Keyless endpoints per chain, all CORS-enabled (checked 2026-12), fastest first, then fallbacks. PublicNode answers a
+// burst about ten times faster than the networks' own endpoints but refuses older logs, so on Arbitrum, Optimism and Base
+// the network's own endpoint must stay in the list: withdrawals look their transfer up there.
 // Batch limits differ: drpc's free tier takes 3 calls per batch, X Layer ~10, Base 25 calls/s, so batches stay small.
 const RPCS = {
   1: ['https://ethereum-rpc.publicnode.com', 'https://eth.drpc.org'],
-  10: ['https://mainnet.optimism.io', 'https://optimism.drpc.org'],
+  10: ['https://optimism-rpc.publicnode.com', 'https://mainnet.optimism.io'],
   56: ['https://bsc-rpc.publicnode.com', 'https://bsc.drpc.org'],
   137: ['https://polygon-bor-rpc.publicnode.com', 'https://polygon.drpc.org'],
   143: ['https://rpc.monad.xyz', 'https://monad.drpc.org'],
   196: ['https://rpc.xlayer.tech', 'https://xlayer.drpc.org'],
   999: ['https://rpc.hyperliquid.xyz/evm', 'https://hyperliquid.drpc.org'],
-  5000: ['https://rpc.mantle.xyz', 'https://mantle.drpc.org'],
+  5000: ['https://rpc.mantle.xyz', 'https://mantle-rpc.publicnode.com'],
   5042: ['https://arc.drpc.org'],
-  8453: ['https://mainnet.base.org', 'https://base.drpc.org'],
-  9745: ['https://rpc.plasma.to'],
-  42161: ['https://arb1.arbitrum.io/rpc', 'https://arbitrum.drpc.org'],
+  8453: ['https://base-rpc.publicnode.com', 'https://mainnet.base.org'],
+  9745: ['https://rpc.plasma.to', 'https://9745.rpc.thirdweb.com'],
+  42161: ['https://arbitrum-one-rpc.publicnode.com', 'https://arb1.arbitrum.io/rpc', 'https://arbitrum.drpc.org'],
   42220: ['https://forno.celo.org', 'https://celo.drpc.org'],
   43114: ['https://api.avax.network/ext/bc/C/rpc', 'https://avalanche.drpc.org'],
   57073: ['https://rpc-gel.inkonchain.com', 'https://ink.drpc.org'],
@@ -65,7 +67,7 @@ const transferRpc = {
   98866: ['https://rpc.plume.org'],
   99901: ['https://rpc.elysium.kinetiq.xyz'],
 };
-const batchFor = (url) => (url.includes('drpc.org') ? 3 : 10);
+const batchFor = (url) => (url.includes('drpc.org') || url.includes('plasma.to') ? 3 : 10);
 
 // Shared request deadlines, wallet messages and local performance measurements.
 const timing = { api: 15000, status: 120000, book: 1000, account: 4000, ladder: 10000, positions: 30000 };

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import Picker from '../../components/Picker.jsx';
-import { Go } from '../../components/ui.jsx';
+import { Bone, Go } from '../../components/ui.jsx';
 import { amount, cents, day, OPTION, price } from './common.js';
 import Chart from './Chart.jsx';
 
@@ -8,6 +8,27 @@ const quote = (x) =>
   x > 0 ? x.toLocaleString('en-US', { maximumFractionDigits: x >= 100 ? 1 : x >= 1 ? 2 : 6 }) : '—';
 const vol = (row) => (row?.iv ? Math.round(row.iv * 100) + '%' : '—');
 const delta = (row) => (row?.delta == null ? '—' : row.delta.toFixed(2).replace('-', '−'));
+
+const ChainHead = () => (
+  <>
+    <div className="c-row sides" aria-hidden="true">
+      <span>Calls</span>
+      <span />
+      <span>Puts</span>
+    </div>
+    <div className="c-row head">
+      <span className="c more">IV</span>
+      <span className="c">Delta</span>
+      <span className="c">Bid</span>
+      <span className="c">Ask</span>
+      <span>Strike</span>
+      <span className="p">Bid</span>
+      <span className="p">Ask</span>
+      <span className="p">Delta</span>
+      <span className="p more">IV</span>
+    </div>
+  </>
+);
 
 export default function Chain({ s, act }) {
   const [phone, setPhone] = useState('C');
@@ -27,6 +48,7 @@ export default function Chain({ s, act }) {
       {quote(way === 'buy' ? row?.ask : row?.bid)}
     </button>
   );
+  const loading = s.loading && !s.error && !strikes.length;
   const middle = strikes.findIndex((x) => x.k >= spot);
   return (
     <div className="trade" id="chainPage">
@@ -38,7 +60,7 @@ export default function Chain({ s, act }) {
           options={s.unders.map((u) => ({ value: u, figure: s.prices?.[u] ? price(s.prices[u]) : '' }))}
           onChange={act.under}
         />
-        <p className="t-price">{price(spot)}</p>
+        <p className="t-price">{loading ? <Bone w="4em" /> : price(spot)}</p>
         <nav className="t-nav" aria-label="Options">
           <a href="#options/ladder" aria-current="page">
             Options chain
@@ -48,9 +70,27 @@ export default function Chain({ s, act }) {
         </nav>
       </div>
       {spot > 0 && strikes.length > 0 && <Look s={s} strikes={strikes} />}
+      {loading && (
+        <div className="graphs" aria-hidden="true">
+          <div className="graphs-top">
+            <span className="text">
+              <Bone w="11em" />
+            </span>
+          </div>
+          <div className="candles">
+            <Bone kind="bars" />
+          </div>
+        </div>
+      )}
       <div className="c-desk">
         <section aria-label="Options">
           <div className="words" role="group" aria-label="Expiry">
+            {loading &&
+              Array.from({ length: 14 }, (_, i) => (
+                <button type="button" key={i} disabled>
+                  <Bone w={i % 2 ? '3.4em' : '3em'} />
+                </button>
+              ))}
             {(s.days || []).map((d) => (
               <button type="button" key={d} aria-pressed={d === s.exp} onClick={() => act.date(d)}>
                 {day(d)}
@@ -67,26 +107,27 @@ export default function Chain({ s, act }) {
               </button>
             ))}
           </div>
-          {!strikes.length ? (
-            <p role="status">{s.error || (s.loading ? 'Loading contracts.' : 'No contracts for this date.')}</p>
+          {loading ? (
+            <div className={'chain show-' + phone}>
+              <span className="sr-only" role="status">
+                Loading contracts.
+              </span>
+              <ChainHead />
+              {Array.from({ length: 10 }, (_, i) => (
+                <div className="c-row high" key={i} aria-hidden="true">
+                  {['c more', 'c', 'c', 'c', '', 'p', 'p', 'p', 'p more'].map((name, n) => (
+                    <span className={name} key={n}>
+                      <Bone w={n === 4 ? '3.2em' : '2.4em'} />
+                    </span>
+                  ))}
+                </div>
+              ))}
+            </div>
+          ) : !strikes.length ? (
+            <p role="status">{s.error || 'No contracts for this date.'}</p>
           ) : (
             <div className={'chain show-' + phone} id="opChain">
-              <div className="c-row sides" aria-hidden="true">
-                <span>Calls</span>
-                <span />
-                <span>Puts</span>
-              </div>
-              <div className="c-row head">
-                <span className="c more">IV</span>
-                <span className="c">Delta</span>
-                <span className="c">Bid</span>
-                <span className="c">Ask</span>
-                <span>Strike</span>
-                <span className="p">Bid</span>
-                <span className="p">Ask</span>
-                <span className="p">Delta</span>
-                <span className="p more">IV</span>
-              </div>
+              <ChainHead />
               {strikes.map((x, i) => (
                 <div key={x.k}>
                   {i === middle && <div className="c-spot">{price(spot)}</div>}

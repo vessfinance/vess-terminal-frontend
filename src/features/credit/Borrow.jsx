@@ -2,9 +2,21 @@ import { Reveal } from '../../components/motion.jsx';
 import { useEffect, useState } from 'react';
 import { accountStore, borrowStore, fundsStore, loansStore } from '../../terminal/stores.js';
 import { assetOf, fmtUsd, money, pct, shortDate } from '../../terminal/format.js';
-import { Amount, Examples, Facts, Go, Head, Line, Section, setAmount, Slider } from '../../components/ui.jsx';
+import {
+  Amount,
+  Bone,
+  Examples,
+  Facts,
+  Go,
+  Head,
+  Line,
+  Section,
+  setAmount,
+  Slider,
+} from '../../components/ui.jsx';
 import Picker from '../../components/Picker.jsx';
 import { choices, short, useStore, worth } from './common.js';
+import Empty from './Empty.jsx';
 import Need, { needAction } from '../../components/Need.jsx';
 import Term, { Dated, useDated } from './Term.jsx';
 import Markets from './Markets.jsx';
@@ -16,7 +28,6 @@ const lenderName = (r) => r.protocol + (r.tx.kind === 'aave4' ? ' ' + r.market :
 
 function why(s, owner) {
   const { selected, lock, held, collateral } = s;
-  if (s.pending) return 'Loading lenders.';
   if (!selected) return '';
   if (s.term)
     return (
@@ -108,8 +119,10 @@ export default function Borrow({ view, actions }) {
               </>
             ) : (
               <>
-                <span>{s.collateralUsd ? 'Worth ' + worth(s.collateralUsd) : ' '}</span>
-                {!known && (
+                <span>
+                  {s.pending ? <Bone w="8em" /> : s.collateralUsd ? 'Worth ' + worth(s.collateralUsd) : ' '}
+                </span>
+                {!known && !s.pending && (
                   <Examples
                     id="collateral"
                     values={s.price > 10000 ? [0.1, 1] : s.price > 5 ? [1, 10] : [1000, 10000]}
@@ -125,6 +138,7 @@ export default function Borrow({ view, actions }) {
             id="amount"
             label={'Amount of ' + symbol + ' to borrow'}
             result
+            loading={s.pending}
             unit={
               <Picker
                 id="debtAsset"
@@ -137,11 +151,15 @@ export default function Borrow({ view, actions }) {
           />
           <div className="under">
             <span>
-              {!(r && amount > 0)
-                ? ' '
-                : r.fixed
-                  ? 'You pay back ' + short(owed) + ' ' + symbol + ' by ' + shortDate(r.expiry)
-                  : pct(r.apy) + ' APY, about ' + worth(yearly) + ' a year'}
+              {s.pending ? (
+                <Bone w="11em" />
+              ) : !(r && amount > 0) ? (
+                ' '
+              ) : r.fixed ? (
+                'You pay back ' + short(owed) + ' ' + symbol + ' by ' + shortDate(r.expiry)
+              ) : (
+                pct(r.apy) + ' APY, about ' + worth(yearly) + ' a year'
+              )}
             </span>
           </div>
         </div>
@@ -150,6 +168,7 @@ export default function Borrow({ view, actions }) {
       <Slider
         id="borrowLtv"
         label="Loan as a share of the collateral"
+        loading={s.pending}
         value={ltv}
         min={5}
         max={max}
@@ -162,19 +181,30 @@ export default function Borrow({ view, actions }) {
         items={[
           s.against
             ? ['Liquidated if ' + lock + ' falls', s.liquidation ? fall + '% against ' + s.against : '—']
-            : ['Liquidated if ' + lock + ' falls to', s.liquidation ? worth(s.liquidation) : '—'],
-          [lock + ' price now', s.price ? worth(s.price) : '—'],
+            : [
+                'Liquidated if ' + lock + ' falls to',
+                s.pending ? <Bone w="3.4em" /> : s.liquidation ? worth(s.liquidation) : '—',
+              ],
+          [lock + ' price now', s.pending ? <Bone w="3.4em" /> : s.price ? worth(s.price) : '—'],
         ]}
       />
-      <Term label="You pay back" terms={s.terms} value={s.term} any={s.any} onChange={(key) => act.term(key)} />
+      <Term
+        loading={s.pending && 3}
+        label="You pay back"
+        terms={s.terms}
+        value={s.term}
+        any={s.any}
+        onChange={(key) => act.term(key)}
+      />
       <Markets
         id="borrowRoute"
         title={symbol + ' loans against ' + lock}
         columns={['Lender', 'Network', 'Max loan', 'Available', s.term ? 'Fixed rate' : 'APY']}
+        loading={s.pending && { label: 'Loading lenders.' }}
         why={why(s, owner)}
         rows={rows}
         chosen={r && keyOf(r)}
-        empty={s.pending ? '' : 'No lender fits this amount. Try a smaller one or another network.'}
+        empty="No lender fits this amount. Try a smaller one or another network."
         tools={
           <button type="button" className="chooser" id="chainDD">
             All networks
@@ -183,34 +213,29 @@ export default function Borrow({ view, actions }) {
       />
       <div className="foot">
         <p className={over || small || q?.error || risk?.level === 'risky' ? 'caution' : ''}>
-          {!r || !(amount > 0)
-            ? ''
-            : small
-              ? r.protocol + ' lends ' + short(r.min) + ' ' + symbol + ' or more.'
-              : q?.error
-                ? q.error
-                : over
-                  ? 'That is more than ' +
-                    r.protocol +
-                    ' lends against this much ' +
-                    lock +
-                    '. Borrow less or lock more.'
-                  : s.better
-                    ? s.top.protocol +
-                      ' on ' +
-                      s.top.chain +
-                      ' saves ' +
-                      money(s.better) +
-                      ' a year, after a bridge.'
-                    : s.liquidation
-                      ? 'Safe until ' +
-                        lock +
-                        ' falls ' +
-                        fall +
-                        '%' +
-                        (s.against ? ' against ' + s.against : '') +
-                        (r.fixed ? '. Pay back early at the market price.' : '. Pay back any time.')
-                      : ''}
+          {s.pending ? (
+            <Bone w="88%" />
+          ) : !r || !(amount > 0) ? (
+            ''
+          ) : small ? (
+            r.protocol + ' lends ' + short(r.min) + ' ' + symbol + ' or more.'
+          ) : q?.error ? (
+            q.error
+          ) : over ? (
+            'That is more than ' + r.protocol + ' lends against this much ' + lock + '. Borrow less or lock more.'
+          ) : s.better ? (
+            s.top.protocol + ' on ' + s.top.chain + ' saves ' + money(s.better) + ' a year, after a bridge.'
+          ) : s.liquidation ? (
+            'Safe until ' +
+            lock +
+            ' falls ' +
+            fall +
+            '%' +
+            (s.against ? ' against ' + s.against : '') +
+            (r.fixed ? '. Pay back early at the market price.' : '. Pay back any time.')
+          ) : (
+            ''
+          )}
         </p>
         <Go
           id="borrowGo"
@@ -218,7 +243,11 @@ export default function Borrow({ view, actions }) {
           disabled={!r || !(amount > 0) || over || small || !(s.collateral > 0) || !!q?.error}
           onClick={() => act.borrow()}
         >
-          {!owner ? 'Connect wallet' : need ? needAction(need) : 'Borrow ' + short(amount) + ' ' + symbol}
+          {!owner
+            ? 'Connect wallet'
+            : need
+              ? needAction(need)
+              : 'Borrow ' + (s.pending ? '' : short(amount) + ' ') + symbol}
         </Go>
       </div>
       <Loans owner={owner} actions={actions} />
@@ -240,7 +269,7 @@ function Loans({ owner, actions }) {
       {!owner ? (
         <p className="why">Connect your wallet to see and manage them here.</p>
       ) : (!list.length && !dated.length) || !after ? (
-        <p className="why">{scanning ? 'Checking every network.' : 'No open loans.'}</p>
+        <Empty scanning={scanning}>No open loans.</Empty>
       ) : (
         <>
           <Head columns={['Loan', 'Locked', 'Network', 'Liquidated at', 'APY']} />

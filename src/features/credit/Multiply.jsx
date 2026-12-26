@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { accountStore, fundsStore, levStore, loansStore, ptStore } from '../../terminal/stores.js';
 import { assetOf, dollars, fmtUsd, money, pct } from '../../terminal/format.js';
 import {
+  Bone,
   Amount,
   Examples,
   Facts,
@@ -17,6 +18,7 @@ import {
 import Need, { needAction } from '../../components/Need.jsx';
 import Picker from '../../components/Picker.jsx';
 import { choices, short, useStore, worth } from './common.js';
+import Empty from './Empty.jsx';
 import Markets from './Markets.jsx';
 
 const signed = (x) => (x < 0 ? '−' : '') + pct(Math.abs(x));
@@ -32,7 +34,7 @@ const coin = assetOf;
 
 function why(s, pt) {
   if (s.failed) return 'Pendle rates are unavailable right now. Retrying.';
-  if (!s.selected) return s.pending ? 'Checking every market.' : 'No market fits right now.';
+  if (!s.selected) return 'No market fits right now.';
   if (s.adding) return 'You have a position here. This adds to it.';
   if (s.amount > 0 && s.next.netApy < 0)
     return pt || s.next.pair
@@ -92,7 +94,8 @@ export default function Multiply({ view, kind, actions }) {
   const owner = useStore(accountStore);
   useStore(fundsStore);
   const act = actions?.[kind];
-  const r = s.selected;
+  const r = s.selected,
+    waiting = !r && s.pending && !s.failed;
   const id = pt ? 'ptDep' : 'levDep';
   // Dollars that can buy a PT start there. The rest of the assets have their own side.
   const change = (unit) => {
@@ -188,22 +191,31 @@ export default function Multiply({ view, kind, actions }) {
         </div>
         <div>
           <span className="caption">{yearly < 0 ? 'It costs you' : 'You can earn'}</span>
-          <Result bad={yearly < 0} unit={<span className="unit-text">a year</span>}>
+          <Result loading={waiting} bad={yearly < 0} unit={<span className="unit-text">a year</span>}>
             {Math.abs(yearly) < 10 && yearly ? money(Math.abs(yearly)) : dollars(yearly)}
           </Result>
           <div className="under">
-            <span>{r ? signed(s.next.netApy) + ' net APY' + (s.adding ? ' on all of it' : '') : ' '}</span>
+            <span>
+              {waiting ? (
+                <Bone w="7em" />
+              ) : r ? (
+                signed(s.next.netApy) + ' net APY' + (s.adding ? ' on all of it' : '')
+              ) : (
+                ' '
+              )}
+            </span>
           </div>
         </div>
       </div>
       {need && <Need need={need} busy={s.busy} onBring={act.fund} onGas={actions.need.gas} />}
-      {r && (
+      {(r || waiting) && (
         <Slider
           id={pt ? 'ptL' : 'levL'}
           label="Leverage"
-          value={s.L}
-          min={s.min}
-          max={s.max}
+          loading={waiting}
+          value={s.L || 1}
+          min={s.min || 1}
+          max={s.max || 2}
           step={0.05}
           left={'Leverage ' + times(s.L) + (s.borrows ? ', borrowing ' + worth(s.borrows) : '')}
           right={'Max ' + times(s.max)}
@@ -222,6 +234,9 @@ export default function Multiply({ view, kind, actions }) {
             onChange: show,
           }
         }
+        loading={
+          waiting && { label: 'Checking every market.', icon: true, detail: true, tabs: ['5em', '5em', '4.4em'] }
+        }
         why={why(s, pt)}
         rows={rows}
         chosen={s.routes.find((m) => m.selected)?.key}
@@ -229,7 +244,7 @@ export default function Multiply({ view, kind, actions }) {
       />
       <div className="foot">
         <p className={s.risky || s.error ? 'caution' : ''}>
-          {footnote(s, pt)}
+          {waiting ? <Bone w="88%" /> : footnote(s, pt)}
           {pt && r && (
             <select
               className="inline"
@@ -252,7 +267,7 @@ export default function Multiply({ view, kind, actions }) {
           onClick={() => (!owner ? actions.connect() : need ? act.fund() : act.go())}
         >
           {!r
-            ? 'Loading'
+            ? 'Open position'
             : !owner
               ? 'Connect wallet'
               : need
@@ -288,7 +303,9 @@ function Positions({ owner, actions, show }) {
       {!owner ? (
         <p className="why">Connect your wallet to see and manage them here.</p>
       ) : !rows.length ? (
-        <p className="why">{scanning ? 'Checking every network.' : 'Nothing multiplied yet.'}</p>
+        <Empty scanning={scanning} icon>
+          Nothing multiplied yet.
+        </Empty>
       ) : (
         <>
           <Head columns={['Asset', 'Your money', 'Leverage', 'Liquidated at', 'Net APY']} />

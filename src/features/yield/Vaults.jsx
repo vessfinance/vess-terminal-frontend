@@ -3,15 +3,18 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Amount,
   amountText,
+  Bone,
   Examples,
   Facts,
   Fold,
+  FootBones,
   Go,
   Head,
   Line,
   Result,
   Section,
   setAmount,
+  Skeleton,
 } from '../../components/ui.jsx';
 import { dollars, money, shortDate } from '../../terminal/format.js';
 import List from '../credit/Markets.jsx';
@@ -258,33 +261,54 @@ export default function Vaults({ feed, owner, terminal, loading, refresh, slug }
         </div>
         <div>
           <span className="caption">{yearly < 0 ? 'You can lose' : 'You can make'}</span>
-          <Result bad={yearly < 0} unit={<span className="unit-text">a year</span>}>
+          <Result loading={!v && loading} bad={yearly < 0} unit={<span className="unit-text">a year</span>}>
             {dollars(yearly)}
           </Result>
           <div className="under">
             <span>
-              {!v
-                ? ' '
-                : apy == null
-                  ? 'No estimate yet, it has not traded'
-                  : percent(apy) + ' APY after fees, if funding stays as it is'}
+              {!v ? (
+                loading ? (
+                  <Bone w="15em" />
+                ) : (
+                  ' '
+                )
+              ) : apy == null ? (
+                'No estimate yet, it has not traded'
+              ) : (
+                percent(apy) + ' APY after fees, if funding stays as it is'
+              )}
             </span>
           </div>
         </div>
       </div>
-      {!v ? (
+      {!v && loading ? (
+        <>
+          <List
+            title="Vaults"
+            columns={COLUMNS}
+            rows={[]}
+            loading={{ label: 'Loading vaults.', rows: 2, icon: true }}
+          />
+          <FootBones />
+          <Section title="Your positions">
+            {owner ? (
+              <Skeleton rows={1} icon />
+            ) : (
+              <p className="why">Connect your wallet to see and manage them here.</p>
+            )}
+          </Section>
+        </>
+      ) : !v ? (
         <Section
           title="Vaults"
           action={
-            !loading && (
-              <button type="button" className="text" onClick={refresh}>
-                Try again
-              </button>
-            )
+            <button type="button" className="text" onClick={refresh}>
+              Try again
+            </button>
           }
         >
           <p className="why" role="status">
-            {loading ? 'Loading vaults.' : 'Vault data is unavailable right now.'}
+            Vault data is unavailable right now.
           </p>
         </Section>
       ) : (
@@ -360,13 +384,12 @@ function Shares({ rows, owner, changed, partial }) {
         <p className="why">Connect your wallet to see and manage them here.</p>
       ) : (
         <>
-          {!mine.length && (
-            <p className="why">
-              {rows.some((v) => held[v.slug] === undefined)
-                ? 'Checking your vault shares.'
-                : 'You have no vault shares yet.'}
-            </p>
-          )}
+          {!mine.length &&
+            (rows.some((v) => held[v.slug] === undefined) ? (
+              <Skeleton rows={1} icon label="Checking your vault shares." />
+            ) : (
+              <p className="why">You have no vault shares yet.</p>
+            ))}
           {mine.length > 0 && <Head columns={['Vault', 'Trades', 'Network', 'Shares', 'Value']} />}
           {rows.map((v) => (
             <Holding

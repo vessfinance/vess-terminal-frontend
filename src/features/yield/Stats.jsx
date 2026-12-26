@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import Coin from '../../components/Coin.jsx';
 import { Figure } from '../../components/motion.jsx';
-import { Fold, Head, Line, Section } from '../../components/ui.jsx';
+import { Bone, Fold, Head, Line, Section } from '../../components/ui.jsx';
 import { bookOf } from '../../terminal/yieldStats.js';
 import { dollars, fmtUsd, shortDate } from '../../terminal/format.js';
 import { assetName, venue } from './common.js';
@@ -38,6 +38,36 @@ function Shares({ first, rows }) {
         </div>
       ))}
     </>
+  );
+}
+
+function SharesBones({ first, icon, shares = [72, 48, 30, 16] }) {
+  return (
+    <div aria-hidden="true">
+      <div className="share head">
+        <span>{first}</span>
+        <span>Share</span>
+        <span>Size</span>
+        <span />
+      </div>
+      {shares.map((share, i) => (
+        <div className="share" key={share}>
+          <b className={icon && 'with-icon'}>
+            {icon && <Bone kind="round" />}
+            <Bone w={['3em', '3.6em', '2.6em', '3.2em'][i % 4]} />
+          </b>
+          <i>
+            <Bone w={share + '%'} />
+          </i>
+          <span>
+            <Bone w="3.4em" />
+          </span>
+          <span>
+            <Bone w="2em" />
+          </span>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -172,9 +202,30 @@ export default function Stats({ feed, feedLoading, refresh, revision }) {
   const vaults = feed?.vaults;
   if (loading || (feedLoading && !feed))
     return (
-      <p className="why" role="status">
-        Loading stats.
-      </p>
+      <>
+        <span className="sr-only" role="status">
+          Loading stats.
+        </span>
+        <div className="pair totals" aria-hidden="true">
+          {['Deposited and open', 'Open positions'].map((name, i) => (
+            <div key={name}>
+              <span className="caption">{name}</span>
+              <strong>
+                <Bone w={i ? '1.1em' : undefined} />
+              </strong>
+              <p>
+                <Bone w="13em" />
+              </p>
+            </div>
+          ))}
+        </div>
+        <Section title="What is being traded">
+          <SharesBones first="Market" icon shares={[72, 48, 30, 16, 9, 5]} />
+        </Section>
+        <Section title="When it settles">
+          <SharesBones first="Date" />
+        </Section>
+      </>
     );
   const book = bookOf(stats, vaults?.rows);
   const missing = [

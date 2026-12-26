@@ -1,5 +1,45 @@
-import { Amount } from '../components/ui.jsx';
+import { Amount, Bone } from '../components/ui.jsx';
 import { LimitDetails, LimitOrders, LimitPrice } from './Limit.jsx';
+
+const TokenBones = () => (
+  <>
+    <Bone kind="round" />
+    <span>
+      <b>
+        <Bone w="3em" />
+      </b>
+      <small>
+        <Bone w="5em" />
+      </small>
+    </span>
+  </>
+);
+const RouteBones = () => (
+  <>
+    <h3>Best route</h3>
+    <div className="tool">
+      <Bone kind="round" />
+      <span>
+        <b>
+          <Bone w="5em" />
+        </b>
+        <small>
+          <Bone w="8em" />
+        </small>
+      </span>
+    </div>
+    <dl>
+      {['Rate', 'You get at least', 'Network fee', 'Total cost'].map((name) => (
+        <div key={name}>
+          <dt>{name}</dt>
+          <dd>
+            <Bone w="6em" />
+          </dd>
+        </div>
+      ))}
+    </dl>
+  </>
+);
 
 // The swap module fills these elements by id, so keep the ids stable.
 export default function Swap({ view, actions }) {
@@ -24,7 +64,9 @@ export default function Swap({ view, actions }) {
             </div>
             <div className="sw-row">
               <Amount id="swAmt" label="Amount to send" initial="1000" />
-              <button type="button" className="tok" id="swFromTok" data-side="from"></button>
+              <button type="button" className="tok" id="swFromTok" data-side="from">
+                <TokenBones />
+              </button>
             </div>
             <div className="sw-sub">
               <span id="swFromUsd"></span>
@@ -55,9 +97,11 @@ export default function Swap({ view, actions }) {
             </div>
             <div className="sw-row">
               <div className="sw-out" id="swOut">
-                0
+                <Bone w="3.4em" />
               </div>
-              <button type="button" className="tok" id="swToTok" data-side="to"></button>
+              <button type="button" className="tok" id="swToTok" data-side="to">
+                <TokenBones />
+              </button>
             </div>
             <div className="sw-sub">
               <span id="swToUsd"></span>
@@ -67,7 +111,7 @@ export default function Swap({ view, actions }) {
             <LimitPrice actions={actions} />
           </div>
           <button className="go" id="swGo" type="button">
-            Enter an amount
+            Swap
           </button>
         </section>
         <aside className="sw-side">
@@ -82,7 +126,9 @@ export default function Swap({ view, actions }) {
               0.5%
             </button>
           </div>
-          <div className="sw-route" id="swRoute" aria-live="polite"></div>
+          <div className="sw-route" id="swRoute" aria-live="polite">
+            <RouteBones />
+          </div>
         </aside>
         <aside className="sw-route sw-limit" id="swOrders" hidden>
           <LimitDetails actions={actions} />

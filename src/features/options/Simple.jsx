@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Amount, Examples, Facts, Go, Result, setAmount } from '../../components/ui.jsx';
+import { Amount, Bone, Examples, Facts, FootBones, Go, Result, setAmount } from '../../components/ui.jsx';
 import { dollars } from '../../terminal/format.js';
 import { amount, cents, chanceAbove, day, price } from './common.js';
 import Chart from './Chart.jsx';
@@ -30,12 +30,80 @@ function Title({ children }) {
     </div>
   );
 }
-function Waiting({ s, act, text }) {
+const STEPS = ['3.6em', '4em', '3.4em', '4em', '3.8em'];
+function Loading({ labels, facts, route }) {
+  return (
+    <>
+      <span className="sr-only" role="status">
+        Loading options.
+      </span>
+      <div aria-hidden="true">
+        <Title>
+          <Bone w="13em" />
+        </Title>
+        <p className="why">
+          <Bone w="16em" />
+        </p>
+        <div className="picks">
+          {labels.slice(0, 2).map((label) => (
+            <div className="pick" key={label}>
+              <span>{label}</span>
+              <div>
+                {STEPS.map((w, i) => (
+                  <button type="button" key={i} disabled>
+                    <Bone w={w} />
+                    <small>
+                      <Bone w="2.6em" />
+                    </small>
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="pair">
+          {labels.slice(2).map((label, i) => (
+            <div key={label}>
+              <span className="caption">{label}</span>
+              <div className="figure">
+                <strong>
+                  <Bone w={i ? undefined : '1.7em'} />
+                </strong>
+              </div>
+              <div className="under">
+                <Bone w="8em" />
+              </div>
+              {route && !i && (
+                <div className="under route">
+                  <Bone w="9em" />
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+        <div className="graphs">
+          <div className="graphs-top">
+            <span className="text">
+              <Bone w="11em" />
+            </span>
+          </div>
+          <div className="candles">
+            <Bone kind="bars" />
+          </div>
+        </div>
+        {facts && <Facts items={facts.map((name) => [name, <Bone w="3em" key="b" />])} />}
+        <FootBones />
+      </div>
+    </>
+  );
+}
+function Waiting({ s, text, ...shape }) {
+  if (s.loading && !s.error) return <Loading {...shape} />;
   return (
     <>
       <Title>{s.under} options</Title>
       <p className="why" role="status">
-        {s.error || (s.loading ? 'Loading options.' : text)}
+        {s.error || text}
       </p>
     </>
   );
@@ -53,7 +121,12 @@ export function Buy({ s, act }) {
   if (!s.ready)
     return (
       <>
-        <Waiting s={s} act={act} text={'Nobody is selling ' + s.under + ' options right now.'} />
+        <Waiting
+          s={s}
+          text={'Nobody is selling ' + s.under + ' options right now.'}
+          labels={[put ? 'Below' : 'Above', 'By', 'You pay', 'You can get']}
+          facts={['Implied volatility', 'Delta', 'Time takes', 'Open interest']}
+        />
         <Positions s={s} act={act} />
       </>
     );
@@ -217,7 +290,12 @@ export function Earn({ s, act }) {
   if (!s.ready)
     return (
       <>
-        <Waiting s={s} act={act} text="No one is buying these options right now." />
+        <Waiting
+          s={s}
+          text="No one is buying these options right now."
+          labels={[put ? 'Buy at' : 'Sell at', 'On', 'You lock', 'You get now']}
+          route
+        />
         <Positions s={s} act={act} />
       </>
     );

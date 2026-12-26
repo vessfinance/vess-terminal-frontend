@@ -1,8 +1,9 @@
 import { useRef, useState, lazy, Suspense } from 'react';
-import { Amount, Examples, Result, Section } from '../../components/ui.jsx';
+import { Amount, Bone, Examples, FootBones, Result, Section } from '../../components/ui.jsx';
 import Picker from '../../components/Picker.jsx';
 import { dollars, shortDate } from '../../terminal/format.js';
 import List from '../credit/Markets.jsx';
+import Term from '../credit/Term.jsx';
 import { assetKind, assetName, percent, venue } from './common.js';
 import Positions from './Positions.jsx';
 
@@ -30,6 +31,17 @@ const WHY = [
   'At the funding of the past 30 days it would lose money.',
   'Funding is too low to open it right now.',
 ];
+
+// The trade below the list, before its prices and its code are there.
+const TradeBones = () => (
+  <>
+    <span className="text after">
+      <Bone w="15em" />
+    </span>
+    <Term loading={3} label={<Bone w="4em" />} />
+    <FootBones />
+  </>
+);
 
 export default function Markets({ feed, owner, terminal, loading, refresh, slug }) {
   const [amount, setValue] = useState(10000);
@@ -108,37 +120,56 @@ export default function Markets({ feed, owner, terminal, loading, refresh, slug 
         </div>
         <div>
           <span className="caption">{main?.profit < 0 ? 'You can lose' : 'You can make'}</span>
-          <Result bad={main?.profit < 0} unit={r && <span className="unit-text">by {shortDate(r.expiry)}</span>}>
+          <Result
+            loading={!r && loading}
+            bad={main?.profit < 0}
+            unit={r && <span className="unit-text">by {shortDate(r.expiry)}</span>}
+          >
             {dollars(main?.profit)}
           </Result>
           <div className="under">
             <span>
-              {!main
-                ? ' '
-                : percent(main.apy) +
-                  ' APY' +
-                  (known ? ' if funding averages ' + percent(known.funding) : ' at past funding')}
+              {!main ? (
+                !r && loading ? (
+                  <Bone w="12em" />
+                ) : (
+                  ' '
+                )
+              ) : (
+                percent(main.apy) +
+                ' APY' +
+                (known ? ' if funding averages ' + percent(known.funding) : ' at past funding')
+              )}
             </span>
           </div>
         </div>
       </div>
-      {!r ? (
+      {!r && loading ? (
+        <>
+          <List
+            title="Where funding pays"
+            columns={COLUMNS}
+            rows={[]}
+            loading={{
+              label: 'Loading markets.',
+              detail: true,
+              icon: true,
+              tabs: ['1.4em', '3em', '3em', '4em', '5em'],
+            }}
+          />
+          <TradeBones />
+        </>
+      ) : !r ? (
         <Section
           title="Markets"
           action={
-            !loading && (
-              <button type="button" className="text" onClick={refresh}>
-                Try again
-              </button>
-            )
+            <button type="button" className="text" onClick={refresh}>
+              Try again
+            </button>
           }
         >
           <p className="why" role="status">
-            {loading
-              ? 'Loading markets.'
-              : feed
-                ? 'No market is open right now.'
-                : 'Market data is unavailable right now.'}
+            {feed ? 'No market is open right now.' : 'Market data is unavailable right now.'}
           </p>
         </Section>
       ) : (
@@ -172,7 +203,7 @@ export default function Markets({ feed, owner, terminal, loading, refresh, slug 
               </select>
             }
           />
-          <Suspense fallback={<p className="why after">Loading live prices.</p>}>
+          <Suspense fallback={<TradeBones />}>
             <Trade
               key={r.slug}
               row={r}

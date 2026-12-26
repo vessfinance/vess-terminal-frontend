@@ -11,6 +11,63 @@ export const grouped = (value) => {
 export const amountText = (n, digits = 4) =>
   Number.isFinite(n) ? n.toLocaleString('en-US', { maximumFractionDigits: digits }) : '—';
 
+// Stands in for something that is still loading, in the place and size it will have, so nothing jumps when it arrives.
+export const Bone = ({ w, kind = '' }) => (
+  <i className={('bone ' + kind).trim()} aria-hidden="true" style={w ? { width: w } : undefined} />
+);
+const WIDTHS = [
+  ['6.6em', '4.4em'],
+  ['4.8em', '5.6em'],
+  ['7.4em', '4em'],
+  ['5.4em', '5em'],
+  ['6em', '4.6em'],
+];
+// The rows of a list before it is known what is in them. `label` is for people who cannot see them.
+export function Skeleton({ rows = 3, icon, detail, label }) {
+  return (
+    <div>
+      <span className="sr-only" role="status">
+        {label}
+      </span>
+      {WIDTHS.slice(0, rows).map(([name, cell]) => (
+        <div className="line" key={name} aria-hidden="true">
+          <span className={icon && 'with-icon'}>
+            {icon && <Bone kind="round" />}
+            <span>
+              <b>
+                <Bone w={name} />
+              </b>
+              <small className="only-phone">
+                <Bone w="8em" />
+              </small>
+              {detail && (
+                <small>
+                  <Bone w={cell} />
+                </small>
+              )}
+            </span>
+          </span>
+          {[cell, '4.6em', '4em', '3.2em'].map((w, i) => (
+            <span key={i}>
+              <Bone w={w} />
+            </span>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+export const FootBones = () => (
+  <div className="foot" aria-hidden="true">
+    <p>
+      <Bone w="96%" />
+      <br />
+      <Bone w="58%" />
+    </p>
+    <Bone kind="pill" />
+  </div>
+);
+
 export function Modes({ label, items }) {
   return (
     <nav className="modes" aria-label={label}>
@@ -24,7 +81,7 @@ export function Modes({ label, items }) {
 }
 
 // A real number input, so the trading modules can read it by id. The grouped figure sits on top until it is edited.
-export function Amount({ id, label, initial = '', result = false, onInput, unit }) {
+export function Amount({ id, label, initial = '', result = false, onInput, unit, loading }) {
   const ref = useRef(null);
   const [text, setText] = useState(String(initial));
   // Other modules can write to the input. Follow it on every render.
@@ -33,7 +90,12 @@ export function Amount({ id, label, initial = '', result = false, onInput, unit 
   });
   return (
     <div className={'figure' + (result ? ' result' : '') + (text.length > 7 ? ' long' : '')}>
-      <span className="figure-in">
+      {loading && (
+        <strong>
+          <Bone />
+        </strong>
+      )}
+      <span className="figure-in" hidden={loading}>
         <input
           ref={ref}
           id={id}
@@ -61,8 +123,17 @@ export function setAmount(id, value) {
   input.value = String(value);
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
-export function Result({ children, bad, unit }) {
+export function Result({ children, bad, unit, loading }) {
   const length = typeof children === 'string' ? children.length : 0;
+  if (loading)
+    return (
+      <div className="figure result">
+        <strong>
+          <Bone />
+        </strong>
+        {unit}
+      </div>
+    );
   return (
     <div className={'figure result' + (bad ? ' bad' : '') + (length > 8 ? ' long' : '')}>
       {typeof children === 'string' ? <Figure>{children}</Figure> : <strong>{children}</strong>}
@@ -92,7 +163,7 @@ export function Examples({ id, values }) {
     </button>
   ));
 }
-export function Slider({ id, label, value, min, max, step, left, right, onChange }) {
+export function Slider({ id, label, value, min, max, step, left, right, onChange, loading }) {
   return (
     <div className="dial">
       <input
@@ -103,11 +174,12 @@ export function Slider({ id, label, value, min, max, step, left, right, onChange
         max={max}
         step={step}
         value={Math.min(Math.max(value, min), max)}
+        disabled={loading}
         onChange={(e) => onChange(+e.target.value)}
       />
       <div>
-        <span>{left}</span>
-        <span>{right}</span>
+        <span>{loading ? <Bone w="9em" /> : left}</span>
+        <span>{loading ? <Bone w="4.4em" /> : right}</span>
       </div>
     </div>
   );

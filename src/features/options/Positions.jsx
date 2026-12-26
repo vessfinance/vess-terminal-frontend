@@ -1,6 +1,6 @@
 import { Reveal } from '../../components/motion.jsx';
 import { useState } from 'react';
-import { Head, Line, Section } from '../../components/ui.jsx';
+import { Head, Line, Section, Skeleton } from '../../components/ui.jsx';
 import TradingKey from '../../components/TradingKey.jsx';
 import { amount, cents, day, OPTION, price } from './common.js';
 
@@ -20,10 +20,10 @@ export default function Positions({ s, act }) {
     >
       {!s.owner ? (
         <p className="why">Connect your wallet to see and manage them here.</p>
+      ) : !s.derive && !s.deriveError ? (
+        <Skeleton rows={1} icon label="Checking your Derive account." />
       ) : !s.derive ? (
-        <p className="why">
-          {s.deriveError ? 'Derive could not be reached. Trying again.' : 'Checking your Derive account.'}
-        </p>
+        <p className="why">Derive could not be reached. Trying again.</p>
       ) : !rows.length ? (
         <p className="why">You have no open options on Derive.</p>
       ) : (

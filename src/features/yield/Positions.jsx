@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState } from 'react';
-import { amountText, Head, Line, Section } from '../../components/ui.jsx';
+import { amountText, Head, Line, Section, Skeleton } from '../../components/ui.jsx';
 import { Reveal } from '../../components/motion.jsx';
 import TradingKey from '../../components/TradingKey.jsx';
 import { money, shortDate } from '../../terminal/format.js';
@@ -41,7 +41,7 @@ export default function Positions({ owner, terminal }) {
         <p className="why">Connect your wallet to see and manage them here.</p>
       ) : (
         <>
-          <Suspense fallback={<p className="why">Checking your accounts.</p>}>
+          <Suspense fallback={<Skeleton rows={1} icon label="Checking your accounts." />}>
             <div className="ls held-positions">
               <Portfolio />
             </div>
@@ -72,7 +72,7 @@ function ByWallet({ owner }) {
         </button>
       </div>
     );
-  if (!value) return <p className="why">Checking your Derive account.</p>;
+  if (!value) return <Skeleton rows={1} icon label="Checking your Derive account." />;
   if (!combos.length)
     return <p className="why">No position has three trades of the same size to close together.</p>;
   return (

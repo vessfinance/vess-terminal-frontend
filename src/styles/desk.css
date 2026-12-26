@@ -292,7 +292,8 @@
   flex: 1;
   min-height: 0;
 }
-#ppTv {
+#ppTv,
+.t-wait {
   position: absolute;
   inset: 0;
 }
@@ -359,7 +360,7 @@
 .t-level > :nth-last-child(3) {
   text-align: left;
 }
-.t-level i {
+.t-level > i {
   position: absolute;
   inset: 1px 0 1px auto;
   border-radius: 2px;
@@ -371,10 +372,10 @@
 .t-level.bid > :nth-last-child(3) {
   color: var(--accent);
 }
-.t-level.ask i {
+.t-level.ask > i {
   background: var(--over);
 }
-.t-level.bid i {
+.t-level.bid > i {
   background: var(--accent);
 }
 .t-level.head {

@@ -29,6 +29,7 @@ const emptyHome = (owner) => ({
   fixed: [],
   vaults: [],
   issues: new Set(),
+  retries: 0,
   ids: [],
   loading: false,
 });
@@ -93,6 +94,19 @@ async function scanVaults(owner, warn) {
   return rows.filter(Boolean);
 }
 
+// A source that was just busy or restarting is asked again, so the page repairs itself.
+const AGAIN = [8000, 30000, 120000];
+let again;
+function checkAgain(run) {
+  clearTimeout(again);
+  if (FORK || !run.issues.size || run.retries >= AGAIN.length) return;
+  again = setTimeout(() => {
+    if (run !== home || run.loading) return;
+    homeDirty();
+    renderHome();
+  }, AGAIN[run.retries]);
+}
+
 async function loadHome() {
   const owner = terminalState.account;
   if (!owner) return;
@@ -101,8 +115,10 @@ async function loadHome() {
   run.loading = true;
   run.started = Date.now();
   // Credit keeps showing what the last scan found until this one replaces it, network by network.
-  if (home.owner === owner)
+  if (home.owner === owner) {
+    if (home.issues.size) run.retries = home.retries + 1;
     Object.assign(run, { previous: { ...home.previous, ...home.chains }, reads: home.reads });
+  }
   run.ids = FORK ? [1] : Object.keys(RPCS).map(Number);
   home = run;
   // Ignore late responses from previous refreshes and wallets.
@@ -126,7 +142,10 @@ async function loadHome() {
       renderHome();
     });
   };
-  const warn = (name) => run.issues.add(name);
+  const warn = (name) => {
+    run.issues.add(name);
+    console.warn('Balance scan: ' + name + ' could not be read');
+  };
   const add = (row) => {
     run.exchanges.push(row);
     paint();
@@ -207,6 +226,7 @@ async function loadHome() {
   run.loading = false;
   run.at = new Date();
   paint();
+  if (run === home) checkAgain(run);
 }
 
 // Positions on every network except the one that was read through the wallet itself.
@@ -350,7 +370,8 @@ function renderHome() {
   // Keep the last complete figures on screen while a refresh runs.
   if (home.loading) {
     const last = holdingsStore.get();
-    if (last?.owner !== home.owner) holdingsStore.set({ owner: home.owner, loading: true });
+    if (last?.owner !== home.owner)
+      holdingsStore.set({ owner: home.owner, loading: true, days: readHistory(home.owner).length });
     return;
   }
   const shares = new Set(home.vaults.map((v) => v.contract?.toLowerCase()));
@@ -370,7 +391,7 @@ function renderHome() {
   const history = complete ? saveHistory(home.owner, net, values) : readHistory(home.owner);
   for (const g of groups) g.trend = history.map((r) => r[g.key]).filter(Number.isFinite);
   const notes = [];
-  if (home.issues.size) notes.push('Some balances are missing: ' + [...home.issues].join(', ') + '.');
+  if (home.issues.size) notes.push('Some balances are missing, so your total may be low.');
   const unpriced = [...tokens, ...home.exchanges].filter((t) => t.usd == null).length;
   if (unpriced)
     notes.push(

@@ -1,6 +1,6 @@
 import { limitStore } from '../terminal/stores.js';
 import { shortDate } from '../terminal/format.js';
-import { Amount, amountText } from '../components/ui.jsx';
+import { Amount, amountText, Bone } from '../components/ui.jsx';
 import { useStore } from './credit/common.js';
 
 const figure = (x) => amountText(+x.toPrecision(x >= 1000 ? 6 : 5), 8);
@@ -98,7 +98,23 @@ export function LimitOrders({ actions }) {
       {!s.owner ? (
         <p className="muted">Connect your wallet to see them here.</p>
       ) : !s.orders.length ? (
-        <p className="muted">{s.loading ? 'Checking every network.' : 'None yet.'}</p>
+        s.loading ? (
+          <ul className="sw-orders">
+            <li>
+              <span>
+                <b>
+                  <Bone w="9em" />
+                </b>
+                <small>
+                  <Bone w="12em" />
+                </small>
+                <span className="sr-only">Checking every network.</span>
+              </span>
+            </li>
+          </ul>
+        ) : (
+          <p className="muted">None yet.</p>
+        )
       ) : (
         <ul className="sw-orders">
           {s.orders.map((o) => (

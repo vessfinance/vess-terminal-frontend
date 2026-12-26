@@ -1,10 +1,26 @@
 import { pct } from '../../terminal/format.js';
 import { fixedStore } from '../../terminal/stores.js';
-import { Facts, Go } from '../../components/ui.jsx';
+import { Bone, Facts, Go } from '../../components/ui.jsx';
 import { useStore } from './common.js';
 
-// Until when. "Any time" is a rate that can move, a date locks it.
-export default function Term({ label, terms, value, any, onChange }) {
+// Until when. "Any time" is a rate that can move, a date locks it. `loading` is about how many dates to expect.
+export default function Term({ label, terms, value, any, onChange, loading }) {
+  if (loading)
+    return (
+      <div className="term" aria-hidden="true">
+        <span className="caption">{label}</span>
+        <div className="terms">
+          {Array.from({ length: loading }, (_, i) => (
+            <button type="button" key={i} disabled>
+              <Bone w={['4em', '5em', '4.6em'][i % 3]} />
+              <small>
+                <Bone w="6em" />
+              </small>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
   if (!terms?.length) return null;
   const items = [{ key: null, label: 'Any time', detail: any == null ? '' : pct(any) + ' today' }].concat(
     terms.map((t) => ({ ...t, detail: pct(t.rate) + ' fixed' })),

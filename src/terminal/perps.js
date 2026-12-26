@@ -26,7 +26,7 @@ import { chartTools, INDICATORS } from './chartTools.js';
 import { HL } from './hl.js';
 import { terminalState } from './state.js';
 import { connect, walletProvider } from './wallet.js';
-import { $ } from './shared.js';
+import { $, bone, showLoading } from './shared.js';
 import { openFunding, Funding } from './funding.js';
 
 // Perps aggregator: every market on Hyperliquid (incl. its HIP-3 TradFi dexes), GMX, gTrade, Lighter, Aster and dYdX in one
@@ -1118,6 +1118,7 @@ async function loadChart(r) {
     key = chartKey(src);
   pp.chartFor = key;
   pp.chartAt = Date.now();
+  $('ppChartWait').hidden = !src;
   if (!src) {
     tvC.setData([]);
     tvV.setData([]);
@@ -1144,7 +1145,9 @@ async function loadChart(r) {
     ).candles
       .reverse()
       .map(([t, o, h, l, cl]) => ({ time: t, open: o, high: h, low: l, close: cl }));
-  if (pp.chartFor !== key || !c.length) return; // switched again while loading
+  if (pp.chartFor !== key) return; // switched again while loading
+  $('ppChartWait').hidden = true;
+  if (!c.length) return;
   chartDec = decOf(c.at(-1).close);
   tvC.applyOptions({ priceFormat: { type: 'price', precision: chartDec, minMove: 10 ** -chartDec } });
   tvC.setData(c);
@@ -1184,10 +1187,13 @@ function renderPerps(fromTick) {
   }
   renderPositions2();
   const r = selRow();
-  if (!r) {
-    $('ppStats').innerHTML = '<dd>Loading markets</dd>';
-    return;
+  // Until the prices are there the page shows its shapes, and a connected wallet has nothing to press yet.
+  if ((!r || (isHl(r) && !market(r.id))) && terminalState.account && $('ppMargin').querySelector('.bone')) {
+    showLoading($('ppAvail'), bone('4em'));
+    $('ppGo').textContent = 'Open position';
+    $('ppGo').disabled = true;
   }
+  if (!r) return;
   if (isHl(r) && !market(r.id)) {
     loadMarkets(r.dex || '')
       .then(() => {
@@ -1208,7 +1214,10 @@ function renderPerps(fromTick) {
   const ck = chartKey(chartSrc(r));
   // Hyperliquid candles stream over the websocket; GMX's don't, so those reload once a minute
   if (pp.chartFor !== ck || (fromTick && chartSrc(r)?.gmx && Date.now() - pp.chartAt > 60e3))
-    loadChart(r).catch((e) => log('Chart: ' + e.message, 'bad'));
+    loadChart(r).catch((e) => {
+      if (pp.chartFor === ck) $('ppChartWait').hidden = true;
+      log('Chart: ' + e.message, 'bad');
+    });
   wsSync();
   renderBar(r);
   if (!$('ppPick').hidden && !fromTick) renderPicker();
@@ -1301,12 +1310,12 @@ function renderBook() {
           (t) =>
             `<div class="t-level ${t.side === 'B' ? 'bid' : 'ask'}"><span>${f(t.px)}</span><span>${sz(t.sz)}</span><span>${new Date(t.time).toLocaleTimeString('en-GB')}</span></div>`,
         )
-        .join('') || '<p>Waiting for trades.</p>';
+        .join('') || LEVELS;
     return;
   }
   head.innerHTML = `<span>Price</span><span>${name}</span><span>Total</span>`;
   if (!pp.book) {
-    $('ppBook').innerHTML = '<p>Loading the order book.</p>';
+    showLoading($('ppBook'), LEVELS);
     return;
   }
   // As many levels as fit beside the chart.
@@ -1544,7 +1553,8 @@ function renderPoolTicket(r) {
     usd = +$('ppSz').value || 0,
     col = usd / pp.lev;
   $('ppAvailL').textContent = 'On Arbitrum you have';
-  $('ppAvail').textContent = owner && bal == null ? 'Checking' : amount(owner ? bal : 0) + ' USDC';
+  if (owner && bal == null) showLoading($('ppAvail'), bone('4em'));
+  else $('ppAvail').textContent = amount(owner ? bal : 0) + ' USDC';
   $('ppAddFunds').hidden = !owner;
   const fee = usd * entryRate(r),
     liq = long ? r.px * (1 - 0.9 / pp.lev) : r.px * (1 + 0.9 / pp.lev);
@@ -1595,6 +1605,18 @@ const manageRow = document.createElement('tr'),
 manageHost.colSpan = 8;
 manageRow.className = 'manage-row';
 manageRow.append(manageHost);
+// What a list shows until it is there.
+const WAIT = 'Loading';
+const LEVELS = Array.from(
+  { length: 14 },
+  () =>
+    `<div class="t-level"><span>${bone('4.4em')}</span><span>${bone('3em')}</span><span>${bone('3.4em')}</span></div>`,
+).join('');
+const PICKS = Array.from(
+  { length: 7 },
+  () =>
+    `<div class="t-row"><span class="with-icon">${bone('26px', 'round')}${bone('4em')}</span><span>${bone('4.4em')}</span><span>${bone('3em')}</span><span>${bone('3.4em')}</span></div>`,
+).join('');
 function drawRows(body, rows, head, managed) {
   const current = [...body.children].filter((tr) => tr !== manageRow);
   while (current.length > rows.length) current.pop().remove();
@@ -1689,7 +1711,7 @@ function renderPositions2() {
         `<button class="text" data-cl="${i}" ${off()}>Close</button>`,
       ]),
     ];
-    none = delayed.length || poolErrors.length ? '' : loading ? 'Loading positions.' : 'No open positions.';
+    none = delayed.length || poolErrors.length ? '' : loading ? WAIT : 'No open positions.';
   } else if (pp.tab === 'ord') {
     head = ['Market', 'Size', 'Price', 'Mark', 'Type', 'Value', ''];
     rows = [
@@ -1715,7 +1737,7 @@ function renderPositions2() {
         '',
       ]),
     ];
-    none = loadingOrders || ordersDelayed ? 'Loading orders.' : 'No open orders.';
+    none = loadingOrders || ordersDelayed ? WAIT : 'No open orders.';
   } else {
     head = ['Market', 'Size', 'Price', 'Time', 'Fee', 'Profit'];
     rows = pp.fills.map((t) => {
@@ -1737,7 +1759,9 @@ function renderPositions2() {
     none = 'No Hyperliquid trades yet.';
   }
   const empty = !terminalState.account || !rows.length;
-  $('ppNone').hidden = !empty;
+  const waiting = empty && !!terminalState.account && none === WAIT;
+  $('ppWait').hidden = !waiting;
+  $('ppNone').hidden = !empty || waiting;
   $('ppNone').textContent = terminalState.account ? none : 'Connect your wallet to see your positions.';
   $('ppTable').hidden = empty;
   $('ppTable').dataset.tab = pp.tab;
@@ -1845,7 +1869,7 @@ function renderPicker() {
     `<button type="button" data-sort="${k}" aria-pressed="${P.sort === k}">${t}${P.sort === k ? (P.dir < 0 ? ' ↓' : ' ↑') : ''}</button>`;
   $('ppPkHead').innerHTML = col('name', 'Market') + col('px', 'Price') + col('ch', '24h') + col('vol', 'Volume');
   if (!pp.agg) {
-    $('ppPkRows').innerHTML = '<p>Loading markets.</p>';
+    showLoading($('ppPkRows'), PICKS);
     return;
   }
   const list = pickList();
