@@ -1,3 +1,4 @@
+import FundingPositions from './yield/FundingPositions.jsx';
 import { Summary, BalancePanel, Exchanges, Activity } from './Portfolio.jsx';
 export default function Home({ view }) {
   return (
@@ -30,7 +31,7 @@ export default function Home({ view }) {
       <Exchanges />
       <section className="panel pf-positions">
         <div className="panel-h">
-          <h2>Positions</h2>
+          <h2>Loans and deposits</h2>
           <div className="tabs" id="hTabs" aria-label="Positions" role="tablist"></div>
         </div>
         <div id="homePositions" role="tabpanel" aria-labelledby="hTabs" className="table-wrap">
@@ -52,6 +53,7 @@ export default function Home({ view }) {
           </table>
         </div>
       </section>
+      <FundingPositions view={view} />
       <Activity />
     </div>
   );

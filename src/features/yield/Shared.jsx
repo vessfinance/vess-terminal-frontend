@@ -22,10 +22,6 @@ export const venue = (name) =>
   ({
     derive: 'Derive',
     paradex: 'Paradex',
-    hypercall: 'Hypercall',
-    ethereum: 'Ethereum',
-    base: 'Base',
-    arc: 'Arc',
     hyperliquid: 'Hyperliquid',
   })[name] || name;
 export const errorText = (e) =>

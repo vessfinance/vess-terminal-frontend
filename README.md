@@ -38,11 +38,29 @@ Run `npm run test:account` with Anvil installed. It forks Arbitrum using `ARB_FO
 
 Open [Yield](http://localhost:5173/#yield) with the Vess backend running. The page polls `GET /api/yield/lockstep` every 30 seconds while mounted and checks again after 10 seconds if data is delayed. The backend reads the public feeds used by [Lockstep vaults](https://www.lockstep.fund/vaults) and [Explore](https://www.lockstep.fund/explore). It needs no API key or wallet address. The feeds are undocumented and may change.
 
-Vault yield uses the last 30 days of average funding before fees. Market APYs come from historical and stress scenarios. Both are estimates and losses are possible. The Vaults, Explore, Stats, Portfolio and How it works pages stay inside Vess. Stats adds `GET /api/yield/stats`, polled every 60 seconds, and links to Derive and block explorers so its figures can be checked.
+Vault yield uses the last 30 days of average funding before fees. Market APYs come from historical and stress scenarios. Both are estimates and losses are possible. The Vaults, Explore, Stats and How it works pages stay inside Vess. Vault balances and open positions are on **Home**. Stats adds `GET /api/yield/stats`, polled every 60 seconds, and links to Derive and block explorers so its figures can be checked.
 
 - On Ethereum, Vess uses the [Lagoon deposit flow](https://docs.lagoon.finance/developer-hub/integration/synchronous-deposit-flow). On Arbitrum, Orchard and T3tris use [T3tris requests and claims](https://docs.t3tris.finance/depositors/redeem/). The browser checks the configured vault, USDC address, share token and network before review. An approval can remain if a deposit fails. Curators settle queued requests externally. Return to the vault ticket to claim.
-- Derive forward/perpetual markets use portfolio margin and a [combined quote](https://docs.derive.xyz/api-reference/rfq/privateexecute_quote). The browser checks the three legs, hashes them locally and compares the [unsigned preview](https://docs.derive.xyz/api-reference/rfq/publicexecute_quote_debug) before asking the owner to sign. Quote requests need maker liquidity. An RFQ is not a fill. Portfolio shows the connected owner's Derive positions and offers manual closing for exact, equal-size hedges. There is no keeper. Manage the perpetual before expiry.
-- Paradex, Hypercall and the two loan hedge strategies are for comparison only. No live trades or real deposits were used to test these changes. Verify the full lifecycle on a test deployment before production use.
+- Derive and Paradex forward/perpetual positions run Lockstep's own code, copied into `src/lockstep`. See below.
+
+### Opening and closing funding positions
+
+`src/lockstep` is generated from [cakewinner/lockstep](https://github.com/cakewinner/lockstep) and is never edited by hand. `src/lockstep/COMMIT` names the source commit. To update it, change Lockstep, then run:
+
+```sh
+node scripts/sync-lockstep.mjs ../lockstep
+```
+
+`src/lockstep-host` holds what Vess supplies instead: the connected wallet, routes, scoped styles and the market feed.
+
+- **Opening on Derive.** The wallet deposits USDC or reuses an account, then registers a key that can trade one account and cannot withdraw. The Lockstep keeper fills the order in slices at the better of a market maker's quote and the book, never below the 30-minute median price. Partial fills stay hedged.
+- **Closing on Derive.** With auto-close on, the keeper closes the perpetual over the settlement window and can reopen above a chosen APY. **Close now** sells the forward back with a price floor. **Hedge** reopens a missing perpetual.
+- **Paradex** orders run in the browser with the same protected price, so the tab has to stay open. The account comes from the connected Ethereum wallet. Starknet wallets (Ready, Braavos) are not offered.
+- **Without a trading key**, one wallet-signed quote can still open or close all three Derive legs together. See `yieldQuote.js`.
+
+Trading keys are stored in this browser. The keeper receives a copy to work an order, and keeps it while auto-close is on. `VITE_LOCKSTEP_KEEPER_URL` selects the keeper. The default is the **live** one, also in local development. Auto-close settings belong to the browser and site that made them.
+
+The browser tests mock the keeper and the venue and check the exact orders sent. No live order was placed.
 
 ## Test without funds
 
@@ -58,12 +76,12 @@ The browser tests cover the Credit screens, deposit selection and borrowing limi
 
 Start the Vess backend on `127.0.0.1:3000`. Install Foundry’s `anvil` and `cast` and use Node 22.12 or later with the project dependencies installed. Run from the frontend directory.
 
-| Command | Coverage |
-| --- | --- |
-| `npm run test:fork` | Lockstep, selected USDC credit markets, Pendle market data, GMX and gTrade account reads, the Arbitrum side of a Hyperliquid deposit, and deployment checks |
-| `npm run test:fork -- lockstep` | Vess vault reads, exact approval, 100 USDC deposit or request, and cancellation or redemption according to the vault state |
-| `npm run test:fork -- quotes` | Unsigned LI.FI and Pendle quotes and Tenor transaction preparation, followed by local execution when available |
-| `FORK_SHARE_HOLDERS=/path/to/holders.json npm run test:fork` | Separate withdrawal checks with one share copied from an existing balance per vault |
+| Command                                                      | Coverage                                                                                                                                                    |
+| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `npm run test:fork`                                          | Lockstep, selected USDC credit markets, Pendle market data, GMX and gTrade account reads, the Arbitrum side of a Hyperliquid deposit, and deployment checks |
+| `npm run test:fork -- lockstep`                              | Vess vault reads, exact approval, 100 USDC deposit or request, and cancellation or redemption according to the vault state                                  |
+| `npm run test:fork -- quotes`                                | Unsigned LI.FI and Pendle quotes and Tenor transaction preparation, followed by local execution when available                                              |
+| `FORK_SHARE_HOLDERS=/path/to/holders.json npm run test:fork` | Separate withdrawal checks with one share copied from an existing balance per vault                                                                         |
 
 The withdrawal fixture is a JSON object mapping `lagoon-usdc`, `orchard` and `t3tris` to **public addresses** with at least one share on the selected fork. Never provide keys. Set `FORK_CHAIN=1` or `FORK_CHAIN=42161` for a single chain. The default public endpoints can be overridden with `ETH_FORK_URL` and `ARB_FORK_URL`.
 
@@ -90,13 +108,13 @@ Open [the production preview](http://localhost:4173). The HTML mount point lives
 
 ## Connections
 
-| Area | Data and actions |
-| --- | --- |
-| Wallet | EIP-6963 discovery, injected EIP-1193 providers, ethers, account and chain events |
-| Home and Credit | `/api/rates`, `/api/portfolio/tokens`, `/api/tenor`, EVM RPCs, Aave, Spark, Fluid, Morpho, Pendle, KyberSwap, Merkl |
-| Yield | `/api/yield/lockstep` for USDC vaults and options/perpetual funding markets on Derive, Paradex and Hypercall |
-| Perps | `/api/perps`, Hyperliquid REST and WebSocket, GMX and gTrade. Lighter, Aster and dYdX retain their external trade links |
-| Options | `/api/options`, `/api/options/rysk`, `/api/derive/*`, Derive public streams and Rysk quotes |
-| Swap, funding and withdrawal | LI.FI, exchange APIs and on-chain balance and receipt checks |
+| Area                         | Data and actions                                                                                                        |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Wallet                       | EIP-6963 discovery, injected EIP-1193 providers, ethers, account and chain events                                       |
+| Home and Credit              | `/api/rates`, `/api/portfolio/tokens`, `/api/tenor`, EVM RPCs, Aave, Spark, Fluid, Morpho, Pendle, KyberSwap, Merkl     |
+| Yield                        | `/api/yield/lockstep` for USDC vaults and options/perpetual funding markets on Derive and Paradex                       |
+| Perps                        | `/api/perps`, Hyperliquid REST and WebSocket, GMX and gTrade. Lighter, Aster and dYdX retain their external trade links |
+| Options                      | `/api/options`, `/api/options/rysk`, `/api/derive/*`, Derive public streams and Rysk quotes                             |
+| Swap, funding and withdrawal | LI.FI, exchange APIs and on-chain balance and receipt checks                                                            |
 
 The frontend connects directly to some providers in addition to the Vess API. Production hosting needs to allow these HTTPS and WebSocket destinations. The existing server's content security policy documents those origins.

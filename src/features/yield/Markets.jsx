@@ -1,10 +1,10 @@
-import { useEffect, useState, useRef } from 'react';
+import { beatShare } from '../../lockstep/lib/funding';
+import { lazy, Suspense, useEffect, useState, useRef } from 'react';
 import { Chart, Pair, Metrics, Updated, Tabs, rate, usd, date, venue, useRead, errorText } from './Shared.jsx';
 
 const days = (r) => Math.max(0, Math.ceil((r.expiry - Date.now()) / 86400000));
-const kind = (r) =>
-  r.strategy === 'fixed' ? 'Options hedge' : r.strategy === 'funding' ? 'Perp hedge' : 'Options + perp';
 const trade = () => import('../../terminal/yieldTrade.js');
+const OpenTicket = lazy(() => import('./Trade.jsx').then((m) => ({ default: m.OpenTicket })));
 function Filters({ label, values, value, change, format = (x) => x }) {
   return (
     <Tabs
@@ -14,6 +14,22 @@ function Filters({ label, values, value, change, format = (x) => x }) {
       items={[['', label], ...[...new Set(values)].map((x) => [x, format(x)])]}
     />
   );
+}
+// How often funding beat this market's breakeven over past stretches as long as its term.
+const beat = (feed, r) =>
+  beatShare(
+    feed.history?.[r.historyKey] || [],
+    (r.expiry - Date.now()) / 86400000,
+    r.breakevenFundingApr,
+    r.perp === 'short',
+  );
+function Beat({ feed, row }) {
+  const b = beat(feed, row);
+  return b ? (
+    <small>
+      Beat breakeven in {Math.round(b.share * 100)}% of past {b.termDays}-day stretches
+    </small>
+  ) : null;
 }
 function History({ feed, row, period = 180 }) {
   const points = feed.history?.[row.historyKey]?.slice(-period);
@@ -35,13 +51,12 @@ function History({ feed, row, period = 180 }) {
   );
 }
 export function Explore({ feed }) {
-  const [strategy, setStrategy] = useState('basis');
   const [asset, setAsset] = useState(''),
     [market, setMarket] = useState(''),
     [expiry, setExpiry] = useState(''),
     [positive, setPositive] = useState(false);
   if (!feed) return <p role="status">Market data is unavailable.</p>;
-  const rows = strategy === 'basis' ? feed.rows : (feed.hedges || []).filter((r) => r.strategy === strategy);
+  const { rows } = feed;
   const results = rows.filter(
     (r) =>
       (!asset || asset === r.asset) &&
@@ -49,7 +64,7 @@ export function Explore({ feed }) {
       (!expiry || expiry === date(r.expiry)) &&
       (!positive || r.apyStress > 0),
   );
-  const example = results.find((r) => r.asset === 'BTC' && r.venue === 'derive') || results[0];
+  const example = results.find((r) => r.open && beat(feed, r)) || results.find((r) => r.open) || results[0];
   return (
     <>
       <div className="y-title">
@@ -59,37 +74,12 @@ export function Explore({ feed }) {
       <p>
         Compare funding strategies by market, venue and expiry. Annualized estimates can change before you trade.
       </p>
-      <Tabs
-        label="Strategy"
-        value={strategy}
-        onChange={(s) => {
-          setStrategy(s);
-          setMarket('');
-          setAsset('');
-          setExpiry('');
-          setPositive(false);
-        }}
-        items={[
-          ['basis', 'Forward vs perp'],
-          ['funding', 'Perp hedge'],
-          ['fixed', 'Options hedge'],
-        ]}
-      />
       <section className="y-box y-intro">
         <div>
-          <h2>
-            {strategy === 'basis'
-              ? 'Trade the funding spread'
-              : strategy === 'fixed'
-                ? 'Compare fixed carry'
-                : 'Hedge a loan with a perpetual'}
-          </h2>
+          <h2>Trade the funding spread</h2>
           <p>
-            {strategy === 'basis'
-              ? 'A call and put create a forward. A perpetual of the same size takes the other side. The funding rate determines how much of the spread you keep.'
-              : strategy === 'fixed'
-                ? 'The forward sets a price for the collateral at expiry. Borrowing costs, liquidation risk and transaction fees still matter.'
-                : 'Funding on the perpetual can offset fixed borrowing costs. A drop in funding can turn the return negative.'}
+            A call and put create a forward. A perpetual of the same size takes the other side. The funding rate
+            determines how much of the spread you keep.
           </p>
           <div className="y-scenarios">
             <div>
@@ -100,18 +90,7 @@ export function Explore({ feed }) {
             </div>
           </div>
         </div>
-        {example &&
-          (strategy === 'basis' ? (
-            <History feed={feed} row={example} />
-          ) : (
-            <div>
-              <h3>
-                {example.collateralSymbol} / {example.loanSymbol} · {venue(example.venue)}
-              </h3>
-              <Pair label="Borrow APR">{rate(example.borrowApr)}</Pair>
-              <Pair label="Estimated APY">{rate(example.apy)}</Pair>
-            </div>
-          ))}
+        {example && <History feed={feed} row={example} />}
       </section>
       <Filters
         label="All venues"
@@ -132,32 +111,36 @@ export function Explore({ feed }) {
       />
       <div className="y-title">
         <small>{results.length} markets · highest estimated APY first</small>
-        {strategy !== 'fixed' && (
-          <label>
-            <input type="checkbox" checked={positive} onChange={(e) => setPositive(e.target.checked)} /> Positive
-            stress APY
-          </label>
-        )}
+        <label>
+          <input type="checkbox" checked={positive} onChange={(e) => setPositive(e.target.checked)} /> Positive
+          stress APY
+        </label>
       </div>
       <div className="y-markets">
         {results.map((r) => (
           <a className="y-card" href={'#yield/explore/' + r.slug} key={r.slug}>
             <h2>
-              {r.collateralSymbol || r.asset}
+              {r.asset}
               <span>{date(r.expiry)}</span>
             </h2>
             <p>
-              {kind(r)}
+              Options + perp
               <br />
               {days(r)} days · {venue(r.venue)}
             </p>
-            <strong className={r.apy < 0 ? 'lv-over' : ''}>{rate(r.apy)}</strong>
+            <strong className={r.apy < 0 ? 'lv-over' : ''}>{rate(Math.max(-1, r.apy))}</strong>
             <small>
-              {r.strategy ? 'Estimated' : 'Historical'} APY {r.perp ? '· ' + r.perp + ' perp' : ''}
+              Historical APY · {r.perp} perp{r.leverage ? ' at ' + +r.leverage.toFixed(1) + '×' : ''}
             </small>
+            {r.open ? (
+              <Beat feed={feed} row={r} />
+            ) : (
+              <small className="y-warn">
+                Paused: 7-day funding {r.perp === 'long' ? 'above' : 'below'} breakeven
+              </small>
+            )}
             <div className="y-caption">
-              {r.strategy === 'fixed' ? 'Fixed APR ' + rate(r.fixedApr) : 'Stress APY ' + rate(r.apyStress)}{' '}
-              <span>→</span>
+              Stress APY {rate(r.apyStress)} <span>→</span>
             </div>
           </a>
         ))}
@@ -419,7 +402,7 @@ function DeriveTicket({ owner, row, stale, terminal, closingAccount }) {
       )}
       {busy && <p role="status">Checking with Derive and your wallet…</p>}
       {notice && <p role="status">{notice}</p>}
-      <a href="#yield/portfolio">Portfolio →</a>
+      <a href="#positions">Your positions →</a>
     </section>
   );
 }
@@ -427,7 +410,6 @@ function DeriveTicket({ owner, row, stale, terminal, closingAccount }) {
 export function MarketDetail({ feed, row, owner, terminal }) {
   const [period, setPeriod] = useState(90);
   const [amount, setAmount] = useState('10000');
-  const basis = !row.strategy;
   const sign = row.perp === 'short' ? 1 : -1;
   const estimate = (apr) =>
     Number.isFinite(apr) && +amount > 0
@@ -443,103 +425,88 @@ export function MarketDetail({ feed, row, owner, terminal }) {
         <Updated feed={feed} />
       </div>
       <p>
-        {venue(row.venue)} · {kind(row)} · {days(row)} days
+        {venue(row.venue)} · Options + perp · {days(row)} days
       </p>
       <Metrics
         items={[
-          [basis ? 'Historical APY' : 'Estimated APY', rate(row.apy)],
+          ['Historical APY', rate(Math.max(-1, row.apy)), row.leverage && 'At ' + +row.leverage.toFixed(1) + '×'],
           ['Stress APY', rate(row.apyStress)],
-          [
-            row.strategy === 'fixed' ? 'Fixed APR' : 'Breakeven funding',
-            rate(row.fixedApr ?? row.breakevenFundingApr),
-          ],
-          basis ? ['Current funding', rate(row.funding?.currentApr)] : ['Borrow APR', rate(row.borrowApr)],
+          ['Breakeven funding', rate(row.breakevenFundingApr)],
+          ['Current funding', rate(row.funding?.currentApr)],
         ]}
       />
       <div className="y-detail">
         <div>
-          {basis ? (
-            <>
-              <section className="y-box">
-                <div className="y-title">
-                  <h2>Funding history</h2>
-                  <Tabs
-                    label="Period"
-                    value={period}
-                    onChange={setPeriod}
-                    items={[30, 90, 180, 365].map((n) => [n, n + 'd'])}
-                  />
-                </div>
-                <History feed={feed} row={row} period={period} />
-                <p>
-                  The {row.perp} perpetual needs average funding {sign === 1 ? 'above' : 'below'}{' '}
-                  {rate(row.breakevenFundingApr)} to break even at the preview prices.
-                </p>
-              </section>
-              <section className="y-box">
-                <h2>Funding scenarios</h2>
-                <label htmlFor="y-notional">Illustrative notional · USD</label>
-                <div className="y-input">
-                  <input
-                    id="y-notional"
-                    value={amount}
-                    inputMode="decimal"
-                    onChange={(e) => setAmount(e.target.value)}
-                  />
-                  USD
-                </div>
-                {[7, 30, 90].map((n) => (
-                  <Pair key={n} label={n + 'd average · ' + rate(row.funding?.trailing?.['d' + n])}>
-                    {estimate(row.funding?.trailing?.['d' + n])}
-                  </Pair>
-                ))}
-                <p>
-                  Approximate spread to expiry on a constant notional at each funding rate. Actual fills, fees and
-                  margin can change the outcome.
-                </p>
-              </section>
-              {row.quote && (
-                <section className="y-box">
-                  <h2>Indicative legs</h2>
-                  <Pair label={row.quote.callName}>
-                    {sign === 1 ? 'Buy ' : 'Sell '}
-                    {usd(sign === 1 ? row.quote.callAsk : row.quote.callBid)}
-                  </Pair>
-                  <Pair label={row.quote.putName}>
-                    {sign === 1 ? 'Sell ' : 'Buy '}
-                    {usd(sign === 1 ? row.quote.putBid : row.quote.putAsk)}
-                  </Pair>
-                  <Pair label={row.future?.name}>
-                    {row.perp} {usd(sign === 1 ? row.future?.bid : row.future?.ask)}
-                  </Pair>
-                </section>
-              )}
-            </>
-          ) : (
+          <>
             <section className="y-box">
-              <h2>
-                {row.collateralSymbol} / {row.loanSymbol}
-              </h2>
-              <Pair label="Available capacity">{row.capacity?.toLocaleString()}</Pair>
-              <Pair label="Hedge">{venue(row.hedgeVenue) || 'Options'}</Pair>
-              <Pair label="Liquidation move">{rate(row.liqMove)}</Pair>
-              <p>The collateral and the hedge can be liquidated separately.</p>
+              <div className="y-title">
+                <h2>Funding history</h2>
+                <Tabs
+                  label="Period"
+                  value={period}
+                  onChange={setPeriod}
+                  items={[30, 90, 180, 365].map((n) => [n, n + 'd'])}
+                />
+              </div>
+              <History feed={feed} row={row} period={period} />
+              <p>
+                The {row.perp} perpetual needs average funding {sign === 1 ? 'above' : 'below'}{' '}
+                {rate(row.breakevenFundingApr)} to break even at the preview prices.
+              </p>
+              <Beat feed={feed} row={row} />
             </section>
+            <section className="y-box">
+              <h2>Funding scenarios</h2>
+              <label htmlFor="y-notional">Illustrative notional · USD</label>
+              <div className="y-input">
+                <input
+                  id="y-notional"
+                  value={amount}
+                  inputMode="decimal"
+                  onChange={(e) => setAmount(e.target.value)}
+                />
+                USD
+              </div>
+              {[7, 30, 90].map((n) => (
+                <Pair key={n} label={n + 'd average · ' + rate(row.funding?.trailing?.['d' + n])}>
+                  {estimate(row.funding?.trailing?.['d' + n])}
+                </Pair>
+              ))}
+              <p>
+                Approximate spread to expiry on a constant notional at each funding rate. Actual fills, fees and
+                margin can change the outcome.
+              </p>
+            </section>
+            {row.quote && (
+              <section className="y-box">
+                <h2>Indicative legs</h2>
+                <Pair label={row.quote.callName}>
+                  {sign === 1 ? 'Buy ' : 'Sell '}
+                  {usd(sign === 1 ? row.quote.callAsk : row.quote.callBid)}
+                </Pair>
+                <Pair label={row.quote.putName}>
+                  {sign === 1 ? 'Sell ' : 'Buy '}
+                  {usd(sign === 1 ? row.quote.putBid : row.quote.putAsk)}
+                </Pair>
+                <Pair label={row.future?.name}>
+                  {row.perp} {usd(sign === 1 ? row.future?.bid : row.future?.ask)}
+                </Pair>
+              </section>
+            )}
+          </>
+        </div>
+        <div>
+          <Suspense fallback={<p className="y-box">Loading live prices…</p>}>
+            <OpenTicket slug={row.slug} />
+          </Suspense>
+          {row.venue === 'derive' && row.quote && row.future && (
+            <details className="y-box">
+              <summary>Trade one quote with your wallet</summary>
+              <p>No trading key, price protection or auto-close. All three legs fill together or not at all.</p>
+              <DeriveTicket key={owner + row.slug} {...{ row, owner, terminal, stale: feed.stale }} />
+            </details>
           )}
         </div>
-        {basis && row.venue === 'derive' && row.quote && row.future ? (
-          <DeriveTicket key={owner + row.slug} {...{ row, owner, terminal, stale: feed.stale }} />
-        ) : (
-          <div className="y-box">
-            <h2>Market preview</h2>
-            <p>
-              {basis
-                ? venue(row.venue) + ' combined quotes are unavailable in Vess.'
-                : 'Vess cannot execute this loan and hedge together.'}{' '}
-              No order will be submitted.
-            </p>
-          </div>
-        )}
       </div>
     </>
   );

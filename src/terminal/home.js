@@ -48,6 +48,7 @@ const emptyHome = (owner) => ({
   index: [],
   exchanges: [],
   fixed: [],
+  vaults: [],
   issues: new Set(),
   tab: 'all',
   ids: [],
@@ -93,6 +94,26 @@ async function scanChain(id, owner, catalog) {
   return c;
 }
 
+// Lockstep vaults: shares at the current mark, plus USDC on its way in or out.
+async function scanVaults(owner, add, warn) {
+  const { vaults } = await marketJson('/api/yield/lockstep');
+  if (!vaults) throw Error('Vaults unavailable');
+  if (vaults.partial) warn('some Lockstep vaults');
+  const { vaultBalance } = await import('./yieldVaults.js');
+  await Promise.all(
+    vaults.rows.map(async (v) => {
+      try {
+        const b = await Portfolio.timeout(vaultBalance(v, owner), 11000);
+        const shares = +b.shares + +b.pendingRedeem + +b.claimShares;
+        const usdc = +b.pendingDeposit + +b.claimAssets;
+        if (shares || usdc) add({ v, b, shares, usd: shares * v.price + usdc });
+      } catch {
+        warn(v.name + ' vault');
+      }
+    }),
+  );
+}
+
 async function loadHome() {
   const owner = terminalState.account;
   if (!owner) return;
@@ -110,6 +131,7 @@ async function loadHome() {
       !run.firstPosition &&
       (run.exchanges.length ||
         run.fixed.length ||
+        run.vaults.length ||
         Object.values(run.chains).some((c) => c.loans.length || c.deposits.length || c.pt.length))
     ) {
       run.firstPosition = true;
@@ -147,6 +169,14 @@ async function loadHome() {
         if (!run.index.some((v) => v.chainId === t.chainId && same(v.address, t.address))) run.index.push(t);
         paint();
       }).catch(() => warn('Initial token balances')),
+      scanVaults(
+        owner,
+        (row) => {
+          run.vaults.push(row);
+          paint();
+        },
+        warn,
+      ).catch(() => warn('Lockstep vaults')),
       Portfolio.derive(owner, add, warn).catch(() => warn('Derive')),
       Portfolio.hyper(owner, add, warn, markets).catch(() => warn('Hyperliquid')),
       Portfolio.pools(owner, add, warn, markets).catch(() => warn('GMX and gTrade')),
@@ -265,6 +295,21 @@ function homeItems(want) {
       type: [lend ? 'Fixed lend' : 'Fixed borrow', lend ? 'dep' : 'loan'],
     });
   }
+  for (const { v, b, shares, usd } of home.vaults) {
+    const chainId = v.chain === 'Ethereum' ? 1 : 42161;
+    if (want && want !== String(chainId)) continue;
+    const symbol = v.slug === 'orchard' ? 'orchardUSDC' : 'lockstepUSDC';
+    items.push({
+      kind: 'vault',
+      v,
+      b,
+      r: { chainId, protocol: 'Lockstep ' + v.name, collateral: { symbol, address: v.contract } },
+      col: shares || null,
+      debt: 0,
+      supplied: usd,
+      type: ['Vault', 'dep'],
+    });
+  }
   return items;
 }
 
@@ -341,7 +386,10 @@ function renderHome() {
     return;
   }
   $('hState').textContent = 'Updated ' + home.at.toLocaleTimeString();
-  const all = Portfolio.merge(home.index, home.chains);
+  // vault shares count as positions, not as wallet tokens
+  const all = Portfolio.merge(home.index, home.chains).filter(
+    (t) => !home.vaults.some(({ v }) => t.address && same(t.address, v.contract)),
+  );
   const sel = $('hChain'),
     cur = sel.value;
   const nets = new Set([
@@ -416,7 +464,7 @@ function renderHome() {
     .join('');
   const shown = tabs.find((t) => t[0] === home.tab)[2];
   $('hRows').innerHTML = !shown.length
-    ? `<tr><td colspan="7" class="empty">No ${home.tab === 'all' ? 'positions' : home.tab === 'loan' ? 'loans' : 'deposits'} yet${want ? ' on this network' : ''}. <a class="link" href="#lend">Earn on stablecoins</a> or <a class="link" href="#borrow">borrow against ETH</a>.</td></tr>`
+    ? `<tr><td colspan="7" class="empty">No ${home.tab === 'all' ? 'loans or deposits' : home.tab === 'loan' ? 'loans' : 'deposits'} yet${want ? ' on this network' : ''}. <a class="link" href="#lend">Earn on stablecoins</a> or <a class="link" href="#borrow">borrow against ETH</a>.</td></tr>`
     : shown
         .map((x, i) => {
           const r = x.r,
@@ -430,6 +478,25 @@ function renderHome() {
           <td class="hide-sm hide-md used">${x.p.health ? `<span class="num lv-${x.p.health.is_healthy ? 'safe' : 'over'}">${x.p.health.is_healthy ? 'healthy' : 'at risk'}</span>` : '—'}</td>
           <td class="r num hide-sm">fixed</td>
           <td class="r"><span class="acts"><button class="btn btn-sm" data-h="${i}" data-go="fixed">Manage</button></span></td></tr>`;
+          if (x.kind === 'vault') {
+            const { v, b } = x;
+            const state =
+              +b.claimShares || +b.claimAssets
+                ? 'Ready to claim'
+                : +b.pendingDeposit
+                  ? 'Deposit waiting to settle'
+                  : +b.pendingRedeem
+                    ? 'Withdrawal waiting to settle'
+                    : 'USDC vault';
+            return `<tr>
+          <td class="proto"><b>${esc(r.protocol)}</b><span>${esc(v.chain)} · ${state}</span></td>
+          <td class="hide-sm"><span class="type dep">VAULT</span></td>
+          <td class="r num">${money(x.supplied)}<br><small class="muted">${x.col ? fmtAmt(x.col) + ' ' + esc(r.collateral.symbol) : 'USDC'}</small></td>
+          <td class="r num hide-sm">—</td>
+          <td class="hide-sm hide-md used">—</td>
+          <td class="r num hide-sm" title="Annualized at recent average funding, before fees">${v.estApy30 == null ? '—' : pct(v.estApy30)}</td>
+          <td class="r"><span class="acts"><a class="btn btn-sm" href="#yield/vaults/${esc(v.slug)}">Manage</a></span></td></tr>`;
+          }
           return `<tr>
           <td class="proto"><b>${esc(r.protocol)}</b><span>${esc(chainLabel(r.chainId))} · ${esc(r.market)}</span></td>
           <td class="hide-sm"><span class="type ${x.type[1]}">${x.type[0].toUpperCase()}</span></td>

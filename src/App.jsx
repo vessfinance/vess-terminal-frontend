@@ -7,6 +7,7 @@ import WalletDialog from './components/WalletDialog.jsx';
 import WithdrawalDialog from './components/WithdrawalDialog.jsx';
 import FundingDialog from './components/FundingDialog.jsx';
 import Yield from './features/Yield.jsx';
+import Orders from './features/yield/Orders.jsx';
 import Home from './features/Home.jsx';
 import CreditNav from './features/credit/CreditNav.jsx';
 import Lend from './features/credit/Lend.jsx';
@@ -22,6 +23,7 @@ import Swap from './features/Swap.jsx';
 const routes = {
   '': 'home',
   '#home': 'home',
+  '#positions': 'home',
   '#yield': 'yield',
   '#credit': 'lend',
   '#borrow': 'borrow',
@@ -46,6 +48,7 @@ const titles = {
 };
 function currentRoute(previous) {
   if (location.hash === '#portfolio') history.replaceState(null, '', '#home');
+  if (location.hash === '#yield/portfolio') history.replaceState(null, '', '#positions');
   const view = location.hash.startsWith('#yield/') ? 'yield' : routes[location.hash];
   return view ? { view, hash: location.hash } : previous || { view: 'home', hash: '' };
 }
@@ -80,6 +83,7 @@ export default function App() {
     previous.current = view;
     if (changed || view === 'options' || view === 'yield') window.scrollTo(0, 0);
     terminal.activateView(view, changed);
+    if (route.hash === '#positions') document.getElementById('hFunding')?.scrollIntoView();
   }, [terminal, route]);
   useLayoutEffect(() => {
     document.body.classList.toggle('compact', compact);
@@ -145,6 +149,7 @@ export default function App() {
           <CreditPositions view={view} />
         </div>
       </main>
+      <Orders />
       <div id="step" role="status" aria-live="polite"></div>
     </>
   );

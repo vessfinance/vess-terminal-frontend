@@ -412,7 +412,9 @@ function Market({ markets, stats }) {
   const top = now.open[0];
   const history = (stats?.apyHistory || []).flatMap(({ t, apy }) => {
     const values = Object.values(apy);
-    return values.length ? [{ t, best: Math.max(...values), median: median(values) }] : [];
+    return values.length
+      ? [{ t, best: Math.max(...values), median: median(values.filter((x) => x > 0)) ?? 0 }]
+      : [];
   });
   return (
     <>
@@ -432,7 +434,7 @@ function Market({ markets, stats }) {
                 top ? pct(top.apy, 1) : '—',
                 top ? symbol(top.asset) + ' ' + date(top.expiry) + ' on ' + venue(top.venue) : 'No open markets',
               ],
-              ['Median APY', pct(now.median, 1), 'Across open markets'],
+              ['Median APY', pct(now.median, 1), 'Open markets above zero'],
               ['Markets open', now.open.length + ' of ' + now.all.length, 'One per asset and venue'],
               ['Funding covers cost', now.covered + ' of ' + now.open.length, '7-day average vs breakeven'],
             ]}
