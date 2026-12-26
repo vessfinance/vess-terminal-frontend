@@ -4,7 +4,12 @@
   --tone: 242 244 240;
   --green: 143 220 184;
   --coral: 255 177 153;
+  /* sunken fields: how dark they are, next to what they were drawn for */
+  --well: 0 0 0;
+  --well-in: 1;
+  --shade: rgb(8 11 10 / 0.66);
   --menu: #1d2320;
+  --raised: #35413b;
   --rail-open: rgba(10, 13, 12, 0.94);
   --go-hover: #ffffff;
   --bar: #0c100e;
@@ -40,7 +45,11 @@
   --tone: 19 25 22;
   --green: 29 122 84;
   --coral: 178 68 40;
+  --well: 19 25 22;
+  --well-in: 0.12;
+  --shade: rgb(19 25 22 / 0.34);
   --menu: #ffffff;
+  --raised: #ffffff;
   --rail-open: rgba(255, 255, 255, 0.97);
   --go-hover: #2c3631;
   --bar: #ffffff;
@@ -257,26 +266,72 @@ body::before {
 }
 
 /* big words on top */
+/* which part of a page is open: plain words, the chosen one in full weight */
 .modes {
   display: flex;
   flex-wrap: wrap;
   gap: 0 28px;
   margin-bottom: 28px;
 }
-.modes a {
-  display: flex;
-  align-items: center;
+.modes a,
+.modes button {
+  display: grid;
+  align-content: center;
+  justify-items: start;
   min-height: 48px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: rgb(var(--tone) / 0.5);
   font-size: 32px;
   font-weight: 500;
   letter-spacing: -0.03em;
-  color: rgb(var(--tone) / 0.6);
   text-decoration: none;
-  transition: color 0.25s;
 }
-.modes a:hover,
-.modes a[aria-current] {
+.modes :is(a, button):hover {
+  color: rgb(var(--tone) / 0.8);
+}
+.modes :is([aria-current], [aria-pressed='true']) {
   color: var(--fg);
+  font-weight: 800;
+}
+/* room for the heavy version, so nothing moves when it changes */
+.modes :is(a, button)::after,
+.p-head .words button::after {
+  content: attr(data-word);
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  font-weight: 800;
+}
+/* two ways to write one figure, beside it */
+.switch {
+  display: flex;
+  flex: none;
+  align-self: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 14px;
+  background: rgb(var(--tone) / 0.07);
+}
+.switch button {
+  min-height: 36px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: rgb(var(--tone) / 0.68);
+  font-size: 17px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.switch button:is(:hover, [aria-pressed='true']) {
+  color: var(--fg);
+}
+.switch [aria-pressed='true'] {
+  background: var(--raised);
+  box-shadow: 0 1px 3px rgb(var(--well) / 0.14);
 }
 
 /* what you put in, what you get */
@@ -468,6 +523,63 @@ select.unit {
   font-size: 17px;
 }
 
+.dial > div:has(.typed) {
+  flex-wrap: nowrap;
+  align-items: flex-start;
+}
+.dial > div:has(.typed) > :last-child {
+  flex: none;
+  line-height: 40px;
+}
+.dial > div > span:has(.typed) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.typed {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: rgb(var(--tone) / 0.07);
+  color: var(--fg);
+  font-weight: 500;
+  cursor: text;
+}
+.typed:hover {
+  border-color: rgb(var(--tone) / 0.25);
+}
+.typed:focus-within {
+  border-color: var(--accent);
+}
+.typed input,
+.dial .typed input {
+  width: 3ch;
+  height: auto;
+  min-width: 1ch;
+  max-width: 7ch;
+  field-sizing: content;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: text;
+}
+@supports (field-sizing: content) {
+  .typed input,
+  .dial .typed input {
+    width: auto;
+  }
+}
+#ppLevNote {
+  color: var(--mute);
+}
 /* sections and rows */
 .part {
   margin-top: 40px;
@@ -1020,7 +1132,8 @@ dialog.panel,
   .modes {
     gap: 0 20px;
   }
-  .modes a {
+  .modes a,
+  .modes button {
     font-size: 27px;
   }
   .pair {
@@ -1229,6 +1342,47 @@ a.text {
   font-size: 19px;
   font-weight: 500;
 }
+/* what was done, and where */
+.did {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto 12px;
+  align-items: center;
+  gap: 14px;
+  min-height: 70px;
+  padding: 8px 0;
+  border-bottom: 1px solid rgb(var(--tone) / 0.12);
+  color: inherit;
+  font-size: 18px;
+  text-decoration: none;
+}
+.part-head + .did {
+  margin-top: 8px;
+}
+.did b,
+.did small {
+  display: block;
+}
+.did b {
+  font-weight: 500;
+}
+.did small,
+.did time {
+  font-size: 15px;
+  line-height: 1.35;
+  color: var(--mute);
+}
+.did svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: rgb(var(--tone) / 0.5);
+  stroke-width: 1.5;
+}
+a.did:hover b {
+  text-decoration: underline;
+  text-decoration-color: rgb(var(--tone) / 0.4);
+  text-underline-offset: 5px;
+}
 .holding small {
   display: block;
   font-size: 15px;
@@ -1295,6 +1449,13 @@ a.holding:hover b {
   .inside {
     padding-left: 14px;
   }
+  /* the figures sit beside the name, so the lines under it can use the whole width */
+  .inside .holding {
+    align-items: start;
+  }
+  .inside .holding small {
+    margin-right: -178px;
+  }
 }
 
 /* yield */
@@ -1335,7 +1496,9 @@ a.holding:hover b {
 .price {
   position: relative;
   height: 150px;
-  margin: 20px 0 6px;
+  margin: 34px 0 6px;
+  cursor: crosshair;
+  touch-action: pan-y;
 }
 .price svg {
   position: absolute;
@@ -1360,7 +1523,7 @@ a.holding:hover b {
   stroke-width: 1;
   stroke-dasharray: 3 6;
 }
-.price span {
+.price > span {
   position: absolute;
   right: 0;
   padding-left: 8px;
@@ -1368,6 +1531,65 @@ a.holding:hover b {
   font-size: 15px;
   color: rgb(var(--tone) / 0.72);
   transform: translateY(-50%);
+}
+/* two charts beside each other, each under its own figure */
+.charts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 30px 44px;
+  margin: 28px 0 34px;
+}
+.charts .caption {
+  display: block;
+}
+.charts strong {
+  display: block;
+  font-size: 34px;
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+.charts small {
+  color: var(--mute);
+  font-size: 15px;
+}
+@media (max-width: 760px) {
+  .charts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.price .fill {
+  fill: var(--accent);
+  fill-opacity: 0.09;
+  stroke: none;
+}
+.price .cursor {
+  inset-block: -6px 0;
+}
+.price .cursor span {
+  top: -26px;
+  color: rgb(var(--tone) / 0.72);
+}
+.price .cursor b {
+  margin-right: 6px;
+  color: var(--fg);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.price .cursor i {
+  position: absolute;
+  left: -5.5px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--bg);
+  border-radius: 50%;
+  background: var(--accent);
+  box-sizing: content-box;
+  margin: -1px 0 0 -2px;
+}
+.price.down .cursor i {
+  background: var(--over);
 }
 .totals strong {
   display: block;
@@ -1467,7 +1689,7 @@ a.holding:hover b {
   font-size: 16px;
   color: var(--mute);
 }
-.foot .say select {
+.foot .say p select {
   margin: 0;
 }
 .choices.filters {
@@ -1484,12 +1706,12 @@ a.holding:hover b {
   margin-bottom: 30px;
 }
 .modes.named a {
-  display: block;
   min-height: 0;
   line-height: 1.3;
 }
 .modes small {
   display: block;
+  color: var(--mute);
   font-size: 16px;
   font-weight: 400;
   letter-spacing: 0;
@@ -1785,7 +2007,7 @@ a.holding:hover b {
     gap: 14px 18px;
   }
   .modes.named a {
-    font-size: 21px;
+    font-size: 20px;
     white-space: nowrap;
   }
   .modes small {
@@ -1858,6 +2080,19 @@ a.holding:hover b {
   width: 30px;
   height: 30px;
   flex: none;
+}
+/* a mark without a background gets one it can be seen on, and room around it */
+.av[data-disc='dark']:has(img) {
+  background: #2c3d37;
+}
+.av[data-disc='light']:has(img) {
+  background: #eef1ec;
+}
+.av[data-disc] img {
+  inset: 16%;
+  width: 68%;
+  height: 68%;
+  object-fit: contain;
 }
 .figure .picker {
   align-self: center;
@@ -2080,9 +2315,6 @@ button.line[aria-pressed='true'] > :last-child {
   .modes.named a {
     white-space: normal;
   }
-  .modes.named {
-    grid-template-columns: 1fr 1fr;
-  }
   .pick button {
     font-size: 14px;
   }
@@ -2188,22 +2420,19 @@ button.line[aria-pressed='true'] > :last-child {
   color: var(--mute);
   font-size: 14px;
 }
-#swMode button {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: rgb(var(--tone) / 0.62);
-  font: inherit;
-  font-weight: 500;
-  letter-spacing: -0.03em;
-}
-#swMode button:hover,
-#swMode button[aria-pressed='true'] {
-  color: var(--fg);
-}
 #swMode {
   margin: 0;
+}
+#swMode button {
   font-size: 28px;
+}
+@media (max-width: 480px) {
+  #swMode {
+    gap: 0 16px;
+  }
+  #swMode button {
+    font-size: 23px;
+  }
 }
 .running {
   margin: 12px 0 18px;
@@ -2230,9 +2459,9 @@ button.line[aria-pressed='true'] > :last-child {
   gap: 16px;
   margin: 26px 0 0;
   padding: 16px 18px;
-  border: 1px solid rgb(var(--over) / 0.45);
+  border: 1px solid rgb(var(--coral) / 0.45);
   border-radius: 18px;
-  background: rgb(var(--over) / 0.07);
+  background: rgb(var(--coral) / 0.07);
 }
 .need > div {
   flex: 1;
@@ -2267,6 +2496,15 @@ button.line[aria-pressed='true'] > :last-child {
 }
 .term {
   margin-top: 30px;
+}
+.term-top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 20px;
+}
+.term .idea {
+  margin: 14px 0 0;
 }
 .terms {
   display: flex;
@@ -2613,5 +2851,302 @@ dialog:not([open])::backdrop {
   *::after {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+/* the windows: one surface, one kind of field, one way out */
+.shut {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin: -8px -10px -8px auto;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--fg);
+}
+.shut:hover {
+  background: rgb(var(--tone) / 0.07);
+}
+.shut svg {
+  width: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+}
+:is(#fundDialog, #wdDialog, #reviewDialog) {
+  width: min(480px, calc(100vw - 24px));
+  padding: 0;
+  border-radius: 24px;
+  background: var(--menu);
+  scrollbar-width: thin;
+}
+#reviewDialog {
+  padding: 26px 28px;
+}
+dialog .panel-h {
+  flex-wrap: nowrap;
+}
+:is(#fundDialog, #wdDialog) .panel-h {
+  padding: 26px 28px 0;
+  border: 0;
+}
+:is(#fundDialog, #wdDialog) .ticket-body {
+  padding: 24px 28px 28px;
+}
+:is(#fundTitle, #wdTitle, #reviewTitle) {
+  margin: 0;
+  color: var(--fg);
+  font-size: 22px;
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+#reviewMessage {
+  color: var(--fg2);
+  font-size: 15px;
+}
+.answers {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 24px;
+}
+.answers .cta {
+  width: auto;
+  min-height: 48px;
+  margin: 0;
+  padding: 0 26px;
+  font-size: 16px;
+}
+:is(#fundDialog, #wdDialog) .two {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 12px;
+  margin-bottom: 18px;
+}
+:is(#fundDialog, #wdDialog) label {
+  margin-bottom: 8px;
+  color: var(--mute);
+  font-size: 14px;
+}
+:is(#fundDialog, #wdDialog) :is(.sel, .box) {
+  min-height: 52px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 16px;
+  background-color: rgb(var(--tone) / 0.06);
+  box-shadow: none;
+  font-size: 16px;
+  font-weight: 500;
+}
+:is(#fundDialog, #wdDialog) .sel {
+  overflow: hidden;
+  padding-left: 14px;
+  font-size: 15px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+:is(#fundDialog, #wdDialog) .box {
+  padding: 4px 16px;
+}
+:is(#fundDialog, #wdDialog) .box:focus-within {
+  border-color: rgb(var(--green) / 0.55);
+}
+:is(#fundDialog, #wdDialog) .box input {
+  font-size: 26px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+:is(#fundDialog, #wdDialog) .box .unit {
+  align-self: center;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font-size: 16px;
+  font-weight: 500;
+}
+:is(#fundDialog, #wdDialog) .facts {
+  margin: 18px 0 0;
+  border-width: 1px 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+:is(#fundDialog, #wdDialog) .facts div {
+  padding: 12px 14px 12px 0;
+  border-right: 0;
+}
+:is(#fundDialog, #wdDialog) .facts dt {
+  font-size: 14px;
+}
+:is(#fundDialog, #wdDialog) .facts dd {
+  font-size: 16px;
+  font-weight: 500;
+}
+:is(#fundDialog, #wdDialog) p {
+  margin: 14px 0 0;
+  font-size: 15px;
+}
+:is(#fundDialog, #wdDialog) p:empty {
+  display: none;
+}
+:is(#fundDialog, #wdDialog) p.num:not(.choice-menu *) {
+  font-size: 14px;
+}
+:is(#fundDialog, #wdDialog) .cta {
+  margin-top: 22px;
+}
+:is(#fundDialog, #wdDialog) .cta:disabled {
+  background: rgb(var(--tone) / 0.08);
+  color: var(--mute);
+  cursor: default;
+}
+/* where it lands: read, not typed, so a line around it and no fill */
+#fundForm .caption {
+  display: block;
+  margin: 18px 0 8px;
+  color: var(--mute);
+  font-size: 14px;
+}
+.lands {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 64px;
+  padding: 8px 16px;
+  border: 1px solid rgb(var(--tone) / 0.14);
+  border-radius: 16px;
+}
+.lands output {
+  min-width: 0;
+  color: rgb(var(--green));
+  font-size: 26px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+.lands output.none {
+  color: rgb(var(--tone) / 0.32);
+}
+.lands .with-icon {
+  flex: none;
+  max-width: 60%;
+  gap: 10px;
+  line-height: 1.25;
+}
+.lands b {
+  display: block;
+  font-size: 16px;
+  font-weight: 500;
+}
+.lands small {
+  display: block;
+  color: var(--mute);
+  font-size: 14px;
+}
+.lands .mark {
+  position: relative;
+  flex: none;
+  display: flex;
+}
+.lands .badge {
+  position: absolute;
+  right: -4px;
+  bottom: -3px;
+  width: 15px;
+  height: 15px;
+  border: 2px solid var(--menu);
+  background: var(--menu);
+}
+#fundQuote .facts {
+  grid-template-columns: auto auto auto;
+  justify-content: space-between;
+}
+#fundQuote .facts div {
+  border-bottom: 0;
+}
+#fundQuote .facts div:last-child {
+  padding-right: 0;
+}
+/* what it is for makes way for what it comes to */
+#wdForm > .two {
+  margin: 20px 0 0;
+}
+#fundForm:has(#fundQuote:not(:empty)) #fundTarget {
+  display: none;
+}
+.fund-have {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 34px;
+  color: var(--mute);
+  font-size: 15px;
+}
+@media (max-width: 460px) {
+  :is(#fundDialog, #wdDialog) .two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :is(#fundDialog, #wdDialog) .panel-h {
+    padding: 22px 20px 0;
+  }
+  :is(#fundDialog, #wdDialog) .ticket-body {
+    padding: 20px;
+  }
+}
+
+/* menus look like the rest of the page where the browser allows it */
+@supports (appearance: base-select) {
+  select:is(.unit, .inline, .chooser),
+  ::picker(select) {
+    appearance: base-select;
+  }
+  select:is(.unit, .inline, .chooser) {
+    display: inline-flex;
+    align-items: center;
+  }
+  select::picker-icon {
+    display: none;
+  }
+  ::picker(select) {
+    margin-top: 6px;
+    padding: 6px;
+    border: 1px solid rgb(var(--tone) / 0.16);
+    border-radius: 14px;
+    background: var(--menu);
+    box-shadow: var(--float);
+    color: var(--fg);
+  }
+  .calm select option {
+    align-items: center;
+    min-height: 42px;
+    padding: 0 14px;
+    border-radius: 10px;
+    background: none;
+    color: var(--fg);
+    font-size: 16px;
+    letter-spacing: 0;
+    cursor: pointer;
+  }
+  .calm select option:is(:hover, :focus-visible) {
+    outline: 0;
+    background: rgb(var(--tone) / 0.08);
+  }
+  .calm select option:checked {
+    color: var(--accent);
+  }
+  option::checkmark {
+    order: 1;
+    margin-left: auto;
+    padding-left: 14px;
   }
 }

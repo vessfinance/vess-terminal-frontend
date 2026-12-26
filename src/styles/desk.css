@@ -310,6 +310,27 @@
   color: var(--fg);
   font-size: 13px;
 }
+.chart-away {
+  position: absolute;
+  z-index: 5;
+  min-height: 28px;
+  padding: 0 12px;
+  border: 1px solid rgb(var(--coral) / 0.45);
+  border-radius: 99px;
+  background: var(--menu);
+  color: var(--sell);
+  font-size: 13px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.chart-away:hover {
+  border-color: var(--sell);
+}
+.quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+}
 .t-ohlc {
   position: absolute;
   top: 2px;
@@ -624,6 +645,23 @@ label.t-pair b {
 .t-mine td:first-child {
   text-align: left;
 }
+.t-mine td + td,
+.t-mine th + th {
+  padding-left: 20px;
+}
+.t-see {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.t-see:hover b {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
 .t-mine td b {
   display: block;
   font-weight: 500;
@@ -690,6 +728,11 @@ label.t-pair b {
 }
 .c-desk > :first-child {
   padding-right: 24px;
+}
+@media (min-width: 761px) {
+  .c-desk .t-ticket {
+    padding-left: 24px;
+  }
 }
 .c-desk .t-ticket {
   border-left: 1px solid rgb(var(--tone) / 0.14);
@@ -938,6 +981,9 @@ label.t-pair b {
     height: auto;
     border: 0;
   }
+  .t-mine td + td {
+    padding-left: 0;
+  }
   .t-mine td:first-child {
     grid-column: 1 / -1;
     display: block;
@@ -964,22 +1010,21 @@ label.t-pair b {
 }
 .p-head .words {
   gap: 0 22px;
+}
+.p-head .words button {
+  display: grid;
+  align-content: center;
+  justify-items: start;
   font-size: 18px;
 }
-.modes button {
-  min-height: 48px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: rgb(var(--tone) / 0.6);
-  font-size: 32px;
-  font-weight: 500;
-  letter-spacing: -0.03em;
-  transition: color 0.25s;
+.p-head .words button[aria-pressed='true'] {
+  font-weight: 700;
 }
-.modes button:hover,
-.modes button[aria-pressed='true'] {
-  color: var(--fg);
+#ppSide [data-v='long'][aria-pressed='true'] {
+  color: var(--buy);
+}
+#ppSide [data-v='short'][aria-pressed='true'] {
+  color: var(--sell);
 }
 #perpsView .t-top {
   gap: 8px 22px;
@@ -1083,7 +1128,7 @@ label.t-pair b {
   display: none;
 }
 @media (max-width: 760px) {
-  .p-head .words {
+  .p-head .words button {
     font-size: 17px;
   }
   #perpsView .t-head .words {
@@ -1092,9 +1137,6 @@ label.t-pair b {
   }
   .p-sum {
     max-width: none;
-  }
-  .modes button {
-    font-size: 28px;
   }
   .p-limit {
     flex-wrap: wrap;

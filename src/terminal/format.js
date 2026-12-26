@@ -36,13 +36,18 @@ const dollars = (n) => (Number.isFinite(n) ? '$' + Math.round(Math.abs(n)).toLoc
 const shortDate = (time) => {
   const date = new Date(time),
     far = date.getTime() - Date.now() > 300 * 864e5;
-  return date.toLocaleDateString('en-GB', {
-    day: 'numeric',
-    month: 'short',
-    timeZone: 'UTC',
-    ...(far && { year: 'numeric' }),
-  });
+  return date
+    .toLocaleDateString('en-GB', {
+      day: 'numeric',
+      month: 'short',
+      timeZone: 'UTC',
+      ...(far && { year: 'numeric' }),
+    })
+    .replace('Sept', 'Sep');
 };
+// When something happened, on the reader's own calendar. Expiries use shortDate, which is UTC.
+export const dayOf = (at) =>
+  new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }).replace('Sept', 'Sep');
 export { fmtUsd, money, pct, heat, dollars, shortDate };
 
 // Group the whole part without rounding the fractional digits through Number.
@@ -59,3 +64,24 @@ export function balanceUsd(value) {
 // The asset behind a token's name on one network.
 export const assetOf = (symbol) =>
   /^USD(T|T0|₮0)$/.test(symbol) ? 'USDT' : /^W?ETH$/.test(symbol) ? 'ETH' : symbol;
+
+// One wallet's place in a vault. Money that waits for a settlement has no shares yet, only an estimate.
+export function vaultHolding(b, price) {
+  const [held, ready, leaving, waiting, claim] = [
+    b.shares,
+    b.claimShares,
+    b.pendingRedeem,
+    b.pendingDeposit,
+    b.claimAssets,
+  ].map(Number);
+  return {
+    held,
+    ready,
+    leaving,
+    waiting,
+    claim,
+    shares: held + ready + leaving,
+    coming: price > 0 ? waiting / price : 0,
+    usd: (held + ready + leaving) * price + waiting + claim,
+  };
+}

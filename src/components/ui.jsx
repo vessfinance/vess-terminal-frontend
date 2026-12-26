@@ -31,7 +31,7 @@ export function Skeleton({ rows = 3, icon, detail, label }) {
       </span>
       {WIDTHS.slice(0, rows).map(([name, cell]) => (
         <div className="line" key={name} aria-hidden="true">
-          <span className={icon && 'with-icon'}>
+          <span className={icon ? 'with-icon' : undefined}>
             {icon && <Bone kind="round" />}
             <span>
               <b>
@@ -72,7 +72,7 @@ export function Modes({ label, items }) {
   return (
     <nav className="modes" aria-label={label}>
       {items.map(([href, text, on]) => (
-        <a key={href} href={href} aria-current={on ? 'page' : undefined}>
+        <a key={href} href={href} data-word={text} aria-current={on ? 'page' : undefined}>
           {text}
         </a>
       ))}
@@ -163,7 +163,36 @@ export function Examples({ id, values }) {
     </button>
   ));
 }
-export function Slider({ id, label, value, min, max, step, left, right, onChange, loading }) {
+// The figure under a slider, for someone who knows exactly what they want. Out of reach, it goes to the nearest end.
+function Typed({ label, value, min, max, onChange }) {
+  const [text, setText] = useState(null);
+  const send = (n) => n > 0 && onChange(Math.min(Math.max(n, min), max));
+  return (
+    <span className="typed">
+      <input
+        inputMode="decimal"
+        autoComplete="off"
+        aria-label={label + ', typed'}
+        value={text ?? (Number.isFinite(value) ? String(+value.toFixed(2)) : '')}
+        onFocus={(e) => e.target.select()}
+        onChange={(e) => {
+          const next = e.target.value.replace(',', '.');
+          if (!/^\d{0,4}(\.\d{0,2})?$/.test(next)) return;
+          setText(next);
+          if (+next >= min && +next <= max) onChange(+next);
+        }}
+        onKeyDown={(e) => e.key === 'Enter' && e.target.blur()}
+        onBlur={() => {
+          if (text) send(+text);
+          setText(null);
+        }}
+      />
+      ×
+    </span>
+  );
+}
+// typed: what comes after the figure, when it can be typed as well.
+export function Slider({ id, label, value, min, max, step, left, right, onChange, loading, typed }) {
   return (
     <div className="dial">
       <input
@@ -178,7 +207,11 @@ export function Slider({ id, label, value, min, max, step, left, right, onChange
         onChange={(e) => onChange(+e.target.value)}
       />
       <div>
-        <span>{loading ? <Bone w="9em" /> : left}</span>
+        <span>
+          {loading ? <Bone w="9em" /> : left}
+          {!loading && typed && <Typed {...{ label, min, max, onChange }} value={typed.value ?? value} />}
+          {!loading && typed?.after}
+        </span>
         <span>{loading ? <Bone w="4.4em" /> : right}</span>
       </div>
     </div>

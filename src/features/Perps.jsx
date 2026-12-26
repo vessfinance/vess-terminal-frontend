@@ -12,7 +12,7 @@ const Icon = ({ children }) => (
 const Words = ({ id, items, attr, label }) => (
   <div className="words" id={id} role="group" aria-label={label}>
     {items.map(([value, text], i) => (
-      <button type="button" key={value} {...{ [attr]: value }} aria-pressed={i === 0}>
+      <button type="button" key={value} {...{ [attr]: value }} data-word={text} aria-pressed={i === 0}>
         {text}
       </button>
     ))}
@@ -24,10 +24,10 @@ export default function Perps({ view, terminal }) {
     <div className="trade" hidden={view !== 'perps'} id="perpsView">
       <div className="p-head">
         <div className="modes" id="ppSide" role="group" aria-label="Direction">
-          <button type="button" data-v="long" aria-pressed="true">
+          <button type="button" data-v="long" data-word="Long" aria-pressed="true">
             Long
           </button>
-          <button type="button" data-v="short" aria-pressed="false">
+          <button type="button" data-v="short" data-word="Short" aria-pressed="false">
             Short
           </button>
         </div>
@@ -222,9 +222,21 @@ export default function Perps({ view, terminal }) {
                 id="ppSz"
                 label="Position size in US dollars"
                 initial="5000"
-                unit={<span className="unit-text">USD</span>}
+                unit={
+                  <div className="switch" id="ppUnit" role="group" aria-label="Size in">
+                    <button type="button" data-v="usd" aria-pressed="true">
+                      USD
+                    </button>
+                    <button type="button" data-v="coin" aria-pressed="false">
+                      ETH
+                    </button>
+                  </div>
+                }
               />
-              <div className="under" id="ppQuick"></div>
+              <div className="under">
+                <span className="quick" id="ppQuick"></span>
+                <span id="ppEqv"></span>
+              </div>
             </div>
             <div>
               <span className="caption">You put in</span>
@@ -248,7 +260,19 @@ export default function Perps({ view, terminal }) {
             <input type="range" id="ppLev" min="1" max="25" step="1" defaultValue="5" aria-label="Leverage" />
             <div>
               <span>
-                Leverage <span id="ppLevX">5×</span>
+                Leverage
+                <span className="typed">
+                  <input
+                    id="ppLevX"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    aria-label="Leverage, typed"
+                    defaultValue="5"
+                    maxLength="6"
+                  />
+                  ×
+                </span>
+                <span id="ppLevNote"></span>
               </span>
               <span id="ppLevMax"></span>
             </div>

@@ -1,7 +1,9 @@
 import { Reveal } from '../../components/motion.jsx';
 import { useState, useSyncExternalStore } from 'react';
-import { accountStore, activityStore, holdingsStore } from '../../terminal/stores.js';
-import { dollars, money, shortDate } from '../../terminal/format.js';
+import { accountStore, doneStore, holdingsStore } from '../../terminal/stores.js';
+import { dayOf, dollars, money, shortDate } from '../../terminal/format.js';
+import { explorerLink } from '../../terminal/activity.js';
+import { protocolLogo } from '../../terminal/logos.js';
 import Coin from '../../components/Coin.jsx';
 import { Bone, Go, Result } from '../../components/ui.jsx';
 import { sample } from './sample.js';
@@ -20,6 +22,8 @@ const signed = (n) =>
 const line = (values, width, y) =>
   'M' + values.map((v, i) => ((i / (values.length - 1)) * width).toFixed(1) + ' ' + y(v).toFixed(1)).join('L');
 
+// Cents matter while there is little.
+const sum = (n) => (n && Math.abs(n) < 100 ? money(Math.abs(n)) : dollars(n));
 function Profit({ value }) {
   return (
     <span className={value == null ? '' : value < 0 ? 'caution' : 'gain'}>
@@ -163,7 +167,7 @@ function Group({ group: g, open, toggle, owner, ideas, review }) {
           <b>{g.key}</b>
           <small>{g.summary || 'Nothing here yet'}</small>
         </span>
-        <span>{dollars(g.value)}</span>
+        <span>{sum(g.value)}</span>
         <Spark values={g.trend} plain={g.key === 'Wallet'} />
         <Profit value={g.profit} />
         <svg viewBox="0 0 14 9" aria-hidden="true">
@@ -180,7 +184,9 @@ function Group({ group: g, open, toggle, owner, ideas, review }) {
                   {x.icon && <Coin symbol={x.icon} src={x.logo} />}
                   <span>
                     {x.name}
-                    <small>{x.detail}</small>
+                    {[x.detail].flat().map((line) => (
+                      <small key={line}>{line}</small>
+                    ))}
                   </span>
                 </span>
                 <span>
@@ -188,9 +194,7 @@ function Group({ group: g, open, toggle, owner, ideas, review }) {
                     ? ''
                     : x.value === null
                       ? 'No price'
-                      : x.value < 1 && x.value > 0
-                        ? money(x.value)
-                        : (x.value < 0 ? '−' : '') + dollars(x.value)}
+                      : (x.value < 0 ? '−' : '') + sum(x.value)}
                 </span>
                 <span />
                 <Profit value={x.profit} />
@@ -230,7 +234,7 @@ function Group({ group: g, open, toggle, owner, ideas, review }) {
 export default function Home({ view, terminal }) {
   const owner = useStore(accountStore),
     info = useStore(holdingsStore),
-    log = useStore(activityStore);
+    done = useStore(doneStore);
   const [open, setOpen] = useState(null);
   if (view !== 'home') return null;
   const loading = !!owner && (!info || info.loading || info.owner !== owner),
@@ -241,7 +245,7 @@ export default function Home({ view, terminal }) {
         <div>
           <span className="caption">Net worth</span>
           <div className="figure" id="hNet">
-            <strong>{loading ? <Bone /> : dollars(shown.net)}</strong>
+            <strong>{loading ? <Bone /> : sum(shown.net)}</strong>
           </div>
           <div className="under">
             <span>
@@ -255,9 +259,11 @@ export default function Home({ view, terminal }) {
         </div>
         <div>
           <span className="caption">Profit</span>
-          <Result loading={loading} bad={!loading && shown.profit < 0}>
-            {loading ? '' : shown.profit == null ? '—' : signed(shown.profit)}
-          </Result>
+          <div className={!loading && shown.profit == null ? 'dim' : ''}>
+            <Result loading={loading} bad={!loading && shown.profit < 0}>
+              {loading ? '' : shown.profit == null ? '$0' : signed(shown.profit)}
+            </Result>
+          </div>
           <div className="under">
             <span>
               {loading ? (
@@ -334,21 +340,59 @@ export default function Home({ view, terminal }) {
               />
             ))}
       </section>
-      {log.length > 0 && (
-        <section className="part" id="activity">
-          <div className="part-head">
-            <h2>Just now</h2>
-          </div>
-          {log.map(({ time, label, hash }) => (
-            <div className="offer" key={hash}>
-              <p>{label}</p>
-              <p className="why">
-                {time}, {hash.slice(0, 8)}…{hash.slice(-4)}
-              </p>
-            </div>
-          ))}
-        </section>
-      )}
+      {owner && done.length > 0 && <Activity rows={done} />}
     </div>
+  );
+}
+
+const DAY = 86400000;
+// Bridges and exchanges a route went through come with their own logo.
+const TOOL_LOGO = /^https:\/\/raw\.githubusercontent\.com\/lifinance\//;
+function when(at) {
+  const date = new Date(at),
+    days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / DAY);
+  if (days < 1) return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  return days === 1 ? 'Yesterday' : dayOf(at);
+}
+// Which protocols this wallet used through Vess, and what it did there. A line opens its transaction, if it has one.
+function Activity({ rows }) {
+  const [all, setAll] = useState(false);
+  return (
+    <section className="part" id="activity">
+      <div className="part-head">
+        <h2>Recent activity</h2>
+      </div>
+      {(all ? rows : rows.slice(0, 5)).map((x) => {
+        const link = explorerLink(x),
+          Row = link ? 'a' : 'div';
+        return (
+          <Row
+            className="did"
+            key={x.at + x.what}
+            {...(link && {
+              href: link,
+              target: '_blank',
+              rel: 'noopener noreferrer',
+              title: 'Open the transaction',
+            })}
+          >
+            <Coin symbol={x.who} src={protocolLogo(x.who) ?? (TOOL_LOGO.test(x.logo) ? x.logo : null)} />
+            <span>
+              <b>{x.who}</b>
+              <small>{x.what}</small>
+            </span>
+            <time dateTime={new Date(x.at).toISOString()}>{when(x.at)}</time>
+            <svg viewBox="0 0 12 12" aria-hidden="true">
+              {link && <path d="M3 9l6-6M4 3h5v5" />}
+            </svg>
+          </Row>
+        );
+      })}
+      {rows.length > 5 && (
+        <button type="button" className="text" onClick={() => setAll(!all)}>
+          {all ? 'Show less' : 'Show all ' + rows.length}
+        </button>
+      )}
+    </section>
   );
 }

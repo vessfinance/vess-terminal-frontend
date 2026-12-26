@@ -1,3 +1,4 @@
+import { acted } from './activity.js';
 import { ethers } from 'ethers';
 import { venueFetch, measure, userError } from './runtime.js';
 import { validatePendle, validateMarket } from './safety.js';
@@ -19,7 +20,8 @@ import {
   send,
   loadPositions,
 } from './app.js';
-import { levActions, levRoutes, levUnits, MIN_ROOM } from './leverage.js';
+import { after, choose, readGas, roomy, STEPS } from './costs.js';
+import { bestNet, levActions, levRoutes, levUnits, MIN_ROOM } from './leverage.js';
 import { maxLeverage, levStats, planLegs, targetDebt } from './lev.js';
 import { terminalState } from './state.js';
 import { walletProvider, connect, signer } from './wallet.js';
@@ -28,9 +30,9 @@ import { batched } from './multicall.js';
 import { shortDate } from './format.js';
 import { ptStore } from './stores.js';
 import { heldBy, readFunds } from './funds.js';
-import { bring, needOf } from './need.js';
+import { bring, needOf, owned } from './need.js';
 import { dropFound, elsewhere, scanEverywhere } from './home.js';
-import { assetOf, assetOptions, exampleOf, floorTo, heldIn, spendable } from './assets.js';
+import { assetOf, assetOptions, exampleOf, figure, floorTo, heldIn, noDust, spendable } from './assets.js';
 import { fmtAmt, PREVIEW_FROM } from './swap.js';
 import { openBatch, flushBatch } from './transactions.js';
 import { runningPrices } from './ptPrices.js';
@@ -76,7 +78,7 @@ async function pendleQuote(market, tokenIn, tokenOut, amountIn, me, slip) {
       if (r.ok) break;
       throw new Error('Pendle: ' + (j.message || r.status));
     }
-    if (i === 4) throw new Error('Pendle is rate-limiting. Wait a minute and try again.');
+    if (i === 4) throw new Error('Pendle is busy. Wait a minute and try again.');
     await new Promise((x) => setTimeout(x, [1500, 3000, 6000, 10000][i]));
   }
   const rt = j.routes?.[0];
@@ -124,20 +126,41 @@ const plainDollar = (r) =>
   /^(USDC|USDT)$/.test(assetOf(r.asset.symbol))
     ? r.asset
     : payTokens(r).find((t) => t.symbol === 'USDC') || r.asset;
-// Suggest a market that is easy to leave: deep, with a month or more to run. Take the best rate among those.
+// What a deposit leaves by the date: the fixed yield at this leverage, less trades and network fees.
+const ptLeaves = (r, usd, L) => {
+  const l = Math.min(L, maxLeverage(r.ltv)),
+    pay = payWith(r) || r.asset;
+  return after({
+    chainId: r.chainId,
+    token: pay,
+    amount: usd,
+    usd,
+    gain: usd * ptNetAt(r, l) * Math.min(1, ptDays(r) / 365),
+    units: 2 * STEPS.loop(l),
+    trade: l * PT_EST_COST,
+  });
+};
+// Suggest what leaves the most for a year of it. Fees weigh more on a date that is close, and the loan and the trades
+// should be a small part of their markets.
 function ptMarket() {
   const chosen = ptByKey(ptS.key);
-  if (chosen) return chosen;
+  if (chosen) return { pick: chosen };
   if (!ptLive().some(ptWanted)) ptS.want = assetOf(ptLive()[0]?.asset.symbol || ptS.want);
-  const live = ptLive().filter(
-      (r) => ptWanted(r) && !ptPos(r) && ptDays(r) >= 7 && (r.liquidityUsd ?? 0) >= 50000,
+  const usd = ptS.touched
+      ? +$('ptDep').value || 0
+      : noDust(levUnits().find((u) => u.value === ptS.want)?.held, ptS.want) || exampleOf(ptS.want),
+    live = ptLive().filter((r) => ptWanted(r) && !ptPos(r) && ptDays(r) >= 7),
+    times = (r) => Math.min(ptS.L, maxLeverage(r.ltv)),
+    wide = live.filter(
+      (r) =>
+        roomy(r.liquidityUsd, usd * (times(r) - 1), MIN_ROOM) &&
+        roomy(r.pendleLiquidityUsd, usd * times(r), 250_000),
     ),
-    deep = live.filter((r) => ptDays(r) >= 30 && r.pendleLiquidityUsd >= 5e6 && ptNet(r) > 0),
-    best = (l) => l.slice().sort((a, b) => ptNet(b) - ptNet(a))[0];
-  // Prefer a network that already holds the money.
-  const held = heldIn(live, payWith) || {},
-    here = (l) => l.filter((r) => held[r.chainId] > 0);
-  return best(here(deep)) || best(deep) || best(live) || ptLive().filter(ptWanted)[0] || ptLive()[0];
+    yearly = (r) => ptLeaves(r, usd, ptS.L).keeps / Math.min(1, ptDays(r) / 365);
+  const list = wide.length ? wide : live,
+    held = heldIn(list, payWith);
+  if (!list.length) return { pick: ptLive().filter(ptWanted)[0] || ptLive()[0] };
+  return choose(list, yearly, (r) => held?.[r.chainId] >= usd * 0.99);
 }
 const ptState = (r, e) => ({
   col: e ? +ethers.formatUnits(e.col, r.collateral.decimals) : 0,
@@ -187,7 +210,7 @@ async function loadPT(provider, network) {
     if (revision !== terminalState.walletRevision) return;
     ptS.positions = pos;
   } catch (e) {
-    log('Could not load PT positions: ' + userError(e), 'bad');
+    log('Could not load your positions: ' + userError(e), 'bad');
   }
   renderPT();
 }
@@ -236,11 +259,12 @@ const ptMax = (r) => Math.floor(maxLeverage(r.ltv) * 20) / 20;
 async function renderPT() {
   if (document.body.dataset.view !== 'pt' || !data.pt) return;
   readFunds(renderPT);
+  readGas(renderPT);
   scanEverywhere();
   startFromWallet();
   const seq = ++ptS.seq,
     live = ptLive(),
-    r = ptMarket();
+    { pick: r, top, better } = ptMarket();
   if (!r)
     return ptStore.set({
       kind: 'pt',
@@ -260,7 +284,10 @@ async function renderPT() {
   if (ptS.coming && most >= +$('ptDep').value * 0.9) $('ptDep').value = Math.min(most, +$('ptDep').value);
   if (ptS.coming && most > 0) ptS.coming = false;
   const away = Math.max(0, ...Object.values(heldIn(ptLive().filter(ptWanted), payWith) || {}));
-  if (!ptS.touched) $('ptDep').value = most || floorTo(away) || exampleOf(assetOf(pay.symbol));
+  const all = owned(assetOf(pay.symbol));
+  if (!ptS.touched)
+    $('ptDep').value =
+      noDust(most || floorTo(away) || floorTo(all * 0.97), assetOf(pay.symbol)) || exampleOf(assetOf(pay.symbol));
   const typed = +$('ptDep').value || 0,
     est = ptEst(r),
     s0 = { col: cur.col + (typed ? est('buy', typed) : 0), debt: cur.debt };
@@ -278,6 +305,9 @@ async function renderPT() {
     ns = ptStats(r, nx),
     buys = typed + (plan?.legs || []).reduce((a, l) => a + (l.borrow || 0), 0),
     held = heldBy([[r.chainId, pay]]);
+  const routes = [...ptRoutes(assetOf(pay.symbol), ptS.L, typed), ...levRoutes(assetOf(pay.symbol), ptS.L, typed)]
+    .map((m) => ({ ...m, selected: m.key === ptKey(r) }))
+    .sort((a, b) => b.net - a.net);
   ptStore.set({
     kind: 'pt',
     units: levUnits(),
@@ -293,10 +323,17 @@ async function renderPT() {
     asset: r.asset.symbol,
     selected: r,
     picked: !!ptS.key,
-    held: held && (held[r.chainId] || 0),
+    held: held && Math.max(held[r.chainId] || 0, all),
     most,
     need: needOf({ chainId: r.chainId, token: pay, amount: typed }),
     loans: [],
+    nets: {
+      same: bestNet(routes),
+      all: bestNet([...ptRoutes(null, ptS.L, typed), ...levRoutes(assetOf(pay.symbol), ptS.L, typed, 'all')]),
+    },
+    stays: !!top && top !== r,
+    better: better && { name: ptName(top), chain: top.chain, usd: better },
+    keeps: typed > 0 ? ptLeaves(r, typed, ptS.L) : null,
     chain: r.chain,
     until: ptDate(r),
     days: ptDays(r),
@@ -309,9 +346,7 @@ async function renderPT() {
     disabled: terminalState.busy || !!error || !(typed > 0),
     busy: terminalState.busy,
     positions: ptPositions(),
-    routes: [...ptRoutes(assetOf(pay.symbol), ptS.L, typed), ...levRoutes(assetOf(pay.symbol), ptS.L, typed)]
-      .map((m) => ({ ...m, selected: m.key === ptKey(r) }))
-      .sort((a, b) => b.net - a.net),
+    routes,
   });
   if (typed) ptCostQuote(r, buys);
 }
@@ -405,7 +440,7 @@ async function runPT(r, mode, { L = ptS.L, keep: keepPT = false, rollTo } = {}) 
       slip = ptS.slip;
     const e = (await scanPT(s.provider, r.chainId, me)).pos.find((x) => ptKey(x.r) === ptKey(r)),
       cur = ptState(r, e);
-    if (!e && mode !== 'open') throw new Error(`No PT loop on ${r.market} to change.`);
+    if (!e && mode !== 'open') throw new Error(`You have nothing open here to change.`);
     const units = (x, d) => ethers.parseUnits(Math.max(0, x).toFixed(d), d);
     const m = new ethers.Contract(r.tx.morpho, MORPHO, s),
       mp = r.tx.marketParams,
@@ -419,7 +454,7 @@ async function runPT(r, mode, { L = ptS.L, keep: keepPT = false, rollTo } = {}) 
       bucket.push(q);
       return +ethers.formatUnits(q.min, dir === 'buy' ? mk.collateral.decimals : mk.asset.decimals);
     };
-    log(`Pricing PT trades on Pendle for ${r.market}…`);
+    log(`Asking Pendle for a price…`);
 
     // 1) plan the unwind / lever change on this market with real Pendle quotes
     let s0 = { ...cur },
@@ -430,7 +465,7 @@ async function runPT(r, mode, { L = ptS.L, keep: keepPT = false, rollTo } = {}) 
         have = await new ethers.Contract(pay.address, ERC20, s).balanceOf(me);
       if (have < dep)
         throw new Error(
-          `You have ${ethers.formatUnits(have, pay.decimals)} ${assetOf(pay.symbol)}, not ${ethers.formatUnits(dep, pay.decimals)}.`,
+          `You have ${figure(have, { ...pay, symbol: assetOf(pay.symbol) })}, not ${$('ptDep').value}.`,
         );
       depQ = same(pay.address, r.asset.address)
         ? await quote(r, 'buy', +ethers.formatUnits(dep, dd))
@@ -458,12 +493,12 @@ async function runPT(r, mode, { L = ptS.L, keep: keepPT = false, rollTo } = {}) 
     const rollQuotes = [];
     if (mode === 'roll') {
       T = ptByKey(rollTo);
-      if (!T) throw new Error('Pick a maturity to roll into.');
+      if (!T) throw new Error('Choose a new date.');
       validateMarket(T);
       if (T.chainId !== r.chainId || !same(T.asset.address, r.asset.address))
-        throw Error('Roll must stay on the same network and asset.');
+        throw Error('Choose a date on the same network and asset.');
       const freed = legQuotes.reduce((a, q) => a + q.min, 0n) + (sellQ?.min || 0n) - (e.debt + e.debt / 300n + 1n);
-      if (freed <= 0n) throw new Error('Nothing left to roll after repaying.');
+      if (freed <= 0n) throw new Error('Nothing is left after paying back the loan.');
       rollDep = freed;
       rollQ = await quote(T, 'buy', +ethers.formatUnits(freed, T.asset.decimals));
       rollPlan = await planLegs(
@@ -484,8 +519,7 @@ async function runPT(r, mode, { L = ptS.L, keep: keepPT = false, rollTo } = {}) 
     }
     const all = [depQ, ...legQuotes, sellQ, rollQ, ...rollQuotes].filter(Boolean),
       router = all[0]?.router;
-    if (all.some((q) => !same(q.router, router)))
-      throw new Error('Pendle router changed between quotes. Try again.');
+    if (all.some((q) => !same(q.router, router))) throw new Error('The price moved. Try again.');
     log(
       `${mode === 'open' ? 'Open' : mode === 'roll' ? 'Roll' : mode === 'close' ? 'Close' : 'Adjust'}: ${all.length} Pendle trade${all.length === 1 ? '' : 's'} priced.`,
     );
@@ -575,6 +609,17 @@ async function runPT(r, mode, { L = ptS.L, keep: keepPT = false, rollTo } = {}) 
       for (const x of elsewhere('pt')) if (ptKey(x.r) === ptKey(r)) dropFound('pt', x);
     }
     terminalState.busy = false;
+    acted(
+      r.protocol,
+      mode === 'open'
+        ? `Multiplied ${r.market} to ${lx(L)}`
+        : mode === 'roll'
+          ? `Moved ${r.market} to ${T.market}`
+          : mode === 'close'
+            ? `Closed the multiplied ${r.market}`
+            : `Changed ${r.market} to ${lx(L)}`,
+      r,
+    );
     log(`${what} done.`, 'ok');
   } catch (x) {
     terminalState.batch = null;

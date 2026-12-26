@@ -172,6 +172,27 @@ function perps(rows) {
   });
 }
 
+// What someone has in a vault, in one or two short lines.
+export function vaultLines(v) {
+  const shares = (n) => fmtAmt(n) + (n === 1 ? ' share' : ' shares');
+  const lines = [
+    v.held > 0 && shares(v.held),
+    v.ready > 0 && shares(v.ready) + ' ready to claim',
+    v.leaving > 0 && shares(v.leaving) + ' leaving at the next settlement',
+    v.claim > 0 && fmtAmt(v.claim) + ' USDC ready to claim',
+    v.waiting > 0 && !v.shares && !v.claim && 'Deposit waiting',
+  ].filter(Boolean);
+  lines[0] = (lines[0] || 'Deposit waiting') + ' on ' + v.chain;
+  if (v.waiting > 0 && v.coming > 0)
+    lines.push(
+      'About ' +
+        fmtAmt(+v.coming.toPrecision(3)) +
+        (v.shares > 0 ? ' more' : ' shares') +
+        ' at the next settlement',
+    );
+  return lines;
+}
+
 // Everything a wallet holds, once, in the same five parts as the sidebar.
 export function homeGroups({ tokens, items, exchanges, vaults, logoOf }) {
   const accounts = exchanges.filter((v) => v.positions).map(derive),
@@ -181,7 +202,7 @@ export function homeGroups({ tokens, items, exchanges, vaults, logoOf }) {
     creditHeld = credit(items);
   const vaultsHeld = vaults.map((v) => ({
     name: v.name + ' vault',
-    detail: fmtAmt(v.shares) + ' shares on ' + v.chain,
+    detail: vaultLines(v),
     value: v.usd,
   }));
   const wallet = tokens
@@ -204,9 +225,20 @@ export function homeGroups({ tokens, items, exchanges, vaults, logoOf }) {
     value: sum(held, 'value'),
     profit: total(held.map((x) => x.profit)),
   });
-  const plans = strategiesHeld.filter((x) => x.profit !== undefined).length + vaultsHeld.length;
+  // A deposit that waits for its first settlement is not running yet.
+  const running = vaults.filter((v) => v.shares > 0 || !v.waiting).length;
+  const plans = strategiesHeld.filter((x) => x.profit !== undefined).length + running;
   return [
-    group('Yield', count(plans, 'strategy', 'strategies'), [...strategiesHeld, ...vaultsHeld]),
+    group(
+      'Yield',
+      [
+        count(plans, 'strategy', 'strategies'),
+        vaults.length > running && count(vaults.length - running, 'deposit') + ' waiting',
+      ]
+        .filter(Boolean)
+        .join(', '),
+      [...strategiesHeld, ...vaultsHeld],
+    ),
     group(
       'Credit',
       [

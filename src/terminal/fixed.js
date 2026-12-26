@@ -1,3 +1,4 @@
+import { acted, spoken } from './activity.js';
 import { ethers } from 'ethers';
 import { data, ERC20, log, renderActive, same, send, sendTx, switchChain } from './app.js';
 import { assetOf, priceOf, wrapsEth } from './assets.js';
@@ -28,7 +29,7 @@ async function tenor(method, path, body, query = {}) {
     body: body && JSON.stringify(body),
   });
   const j = await r.json().catch(() => ({}));
-  if (r.status === 429) throw new Error('Tenor is rate-limiting. Wait a minute and try again.');
+  if (r.status === 429) throw new Error('Tenor is busy. Wait a minute and try again.');
   if (!r.ok || j.error) {
     const e = j.error || {};
     throw Object.assign(new Error(e.message || `Tenor ${r.status}`), { code: e.code, details: e.details });
@@ -67,31 +68,23 @@ export function fixedRows(side, asset, collateral) {
     return [lend ? row : { ...row, collateral: token, ltv: limit, lt: limit }];
   });
 }
-// The dates in a list of rows, one choice per month, each with the rate of the row that `suggest` picks.
+// The dates in a list of rows. Markets of one month share a choice, which shows the day and the rate of the row that
+// `suggest` picks, or of the one that is chosen.
 export function termsOf(rows, suggest) {
   const months = new Map();
   for (const r of rows) {
-    const time = new Date(r.expiry),
-      key = time.toISOString().slice(0, 7);
-    if (!months.has(key)) months.set(key, { key, days: new Set(), rows: [], time });
-    months.get(key).days.add(shortDate(time));
-    months.get(key).rows.push(r);
+    const key = new Date(r.expiry).toISOString().slice(0, 7);
+    months.set(key, [...(months.get(key) || []), r]);
   }
-  return [...months.values()]
-    .sort((a, b) => a.key.localeCompare(b.key))
-    .map(({ key, days, rows, time }) => ({
-      key,
-      label:
-        days.size === 1
-          ? 'By ' + [...days][0]
-          : time.toLocaleDateString('en-GB', {
-              month: 'long',
-              timeZone: 'UTC',
-              ...(time.getUTCFullYear() > new Date().getUTCFullYear() + 1 && { year: 'numeric' }),
-            }),
-      rate: suggest(rows).apy,
-    }));
+  return [...months]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, list]) => {
+      const r = suggest(list);
+      return { key, label: shortDate(r.expiry), rate: r.apy, by: list.map((x) => x.protocol) };
+    });
 }
+export const chosenTerm = (terms, key, r) =>
+  terms.map((t) => (t.key === key && r ? { ...t, label: shortDate(r.expiry), rate: r.apy } : t));
 export const inTerm = (key) => (r) => new Date(r.expiry).toISOString().startsWith(key);
 
 // The exact rate for an amount. Asked for once per amount: Tenor allows about 30 a minute.
@@ -233,6 +226,7 @@ async function fxRun(chainId, path, body, what, wrap) {
       });
     await flushBatch(p.summary);
     terminalState.busy = false;
+    acted('Tenor', p.summary, { chainId });
     log(`${p.summary}: done.`, 'ok');
     done = true;
   } catch (e) {

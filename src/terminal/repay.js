@@ -105,7 +105,7 @@ async function repayAave(r, s, me, target, close) {
     receipt.balanceOf(me),
     receipt.allowance(me, adapter),
   ]);
-  if (debt <= target) throw Error('Debt changed. Refresh your position before repaying.');
+  if (debt <= target) throw Error('The loan has changed. Check it and try again.');
   const all = target === 0n;
   const amount = all ? debt + debt / 1000n + 1n : debt - target;
   const quoter = new ethers.Contract(
@@ -127,7 +127,7 @@ async function repayAave(r, s, me, target, close) {
   const cost = max + (max * premium + 9999n) / 10000n;
   const costUsd = +ethers.formatEther(cost) * data.ethUsd;
   if (cost > balance || !(costUsd > 0 && costUsd <= +ethers.formatUnits(amount, dd) * 1.02))
-    throw Error('Repayment would use too much collateral. Check the swap price and try again.');
+    throw Error('The swap price is poor right now, so nothing was sent. Try again later.');
 
   // Augustus v6 packs sorted tokens with the direction in bit 255.
   const abi = ethers.AbiCoder.defaultAbiCoder();
@@ -216,12 +216,12 @@ async function runRepayment(r, s, e, helper, quotes, close) {
     sold > e.col ||
     !(value > 0 && value <= +ethers.formatUnits(minimum, r.asset.decimals) * 1.02)
   )
-    throw Error('Repayment would use too much collateral. Check the swap price and try again.');
+    throw Error('The swap price is poor right now, so nothing was sent. Try again later.');
   terminalState.batch.expiresAt = expires * 1000;
   terminalState.batch.verifyDeployment = async () => {
     const [code, commitment] = await Promise.all([s.provider.getCode(address), s.provider.getStorage(address, 0)]);
     if (ethers.keccak256(code) !== REPAY_RUNTIME_HASH || commitment !== helper.hash)
-      throw Error('Could not verify the repayment contract. No permission granted.');
+      throw Error('The contract that pays back could not be checked, so nothing was allowed.');
   };
   await sendTx('Deploy one-use repayment contract', s, { to: REPAY_FACTORY, data: deployment, value: 0n });
   const morpho = r.tx.kind === 'morpho';

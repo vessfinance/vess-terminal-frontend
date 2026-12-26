@@ -52,7 +52,7 @@ function SharesBones({ first, icon, shares = [72, 48, 30, 16] }) {
       </div>
       {shares.map((share, i) => (
         <div className="share" key={share}>
-          <b className={icon && 'with-icon'}>
+          <b className={icon ? 'with-icon' : undefined}>
             {icon && <Bone kind="round" />}
             <Bone w={['3em', '3.6em', '2.6em', '3.2em'][i % 4]} />
           </b>
@@ -245,10 +245,7 @@ export default function Stats({ feed, feedLoading, refresh, revision }) {
         <div>
           <span className="caption">Open positions</span>
           <Figure rise>{vaults || stats ? String(book.rows.length + book.unlisted) : '—'}</Figure>
-          <p>
-            worth at least {fmtUsd(book.notional)}
-            {stats ? ', ' + stats.positions.total + ' opened so far' : ''}
-          </p>
+          <p>worth at least {fmtUsd(book.notional)}</p>
         </div>
       </div>
       {missing.length > 0 && (

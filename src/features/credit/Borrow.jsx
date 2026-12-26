@@ -15,9 +15,9 @@ import {
   Slider,
 } from '../../components/ui.jsx';
 import Picker from '../../components/Picker.jsx';
-import { choices, short, useStore, worth } from './common.js';
+import { chosenFor, choices, short, useStore, worth } from './common.js';
 import Empty from './Empty.jsx';
-import Need, { needAction } from '../../components/Need.jsx';
+import Need, { blocked, needAction } from '../../components/Need.jsx';
 import Term, { Dated, useDated } from './Term.jsx';
 import Markets from './Markets.jsx';
 import MoveLoan from './MoveLoan.jsx';
@@ -28,7 +28,7 @@ const lenderName = (r) => r.protocol + (r.tx.kind === 'aave4' ? ' ' + r.market :
 
 function why(s, owner) {
   const { selected, lock, held, collateral } = s;
-  if (!selected) return '';
+  if (!selected || s.picked) return '';
   if (s.term)
     return (
       'This rate cannot change until ' +
@@ -38,12 +38,10 @@ function why(s, owner) {
         ? 'Any time is cheaper today, but it can go up.'
         : 'It is cheaper than any time today.')
     );
-  if (s.picked) return 'You picked ' + selected.protocol + ' on ' + selected.chain + '.';
-  if (owner && collateral > 0 && held?.[selected.chainId] >= collateral)
-    return selected !== s.top
-      ? 'The cheapest on ' + selected.chain + ', where your ' + lock + ' already is.'
-      : 'The cheapest rate, and your ' + lock + ' is already on ' + selected.chain + '.';
-  return 'The cheapest rate with enough to lend.';
+  if (owner && selected !== s.top && collateral > 0 && held?.[selected.chainId] >= collateral)
+    return 'The cheapest on ' + selected.chain + ', where your ' + lock + ' already is.';
+  const passed = s.list.filter((m) => m.apy < selected.apy).map((m) => m.liquidityUsd ?? Infinity);
+  return chosenFor('cheapest', passed, s.amountUsd, 25_000);
 }
 
 export default function Borrow({ view, actions }) {
@@ -85,7 +83,7 @@ export default function Borrow({ view, actions }) {
     owed = r?.fixed ? q?.final || amount * (1 + r.apy * r.years) : 0;
   // Some lenders have a smallest loan.
   const small = r?.min > 0 && amount > 0 && amount < r.min && !over;
-  const need = owner && !over && !small && s.need;
+  const need = owner && (s.need?.short || (!over && !small)) && s.need;
   return (
     <div hidden={view !== 'borrow'} id="borrow">
       <div className="pair">
@@ -158,13 +156,22 @@ export default function Borrow({ view, actions }) {
               ) : r.fixed ? (
                 'You pay back ' + short(owed) + ' ' + symbol + ' by ' + shortDate(r.expiry)
               ) : (
-                pct(r.apy) + ' APY, about ' + worth(yearly) + ' a year'
+                pct(r.apy) + ' APY, ' + (yearly < 0.01 ? 'under $0.01' : 'about ' + worth(yearly)) + ' a year'
               )}
             </span>
           </div>
         </div>
       </div>
-      {need && <Need need={need} busy={s.busy} onBring={act.fund} onGas={actions.need.gas} />}
+      {need && (
+        <Need
+          need={need}
+          busy={s.busy}
+          max={s.max}
+          onBring={act.fund}
+          onGas={actions.need.gas}
+          onUse={(v) => setAmount('collateral', v)}
+        />
+      )}
       <Slider
         id="borrowLtv"
         label="Loan as a share of the collateral"
@@ -224,7 +231,7 @@ export default function Borrow({ view, actions }) {
           ) : over ? (
             'That is more than ' + r.protocol + ' lends against this much ' + lock + '. Borrow less or lock more.'
           ) : s.better ? (
-            s.top.protocol + ' on ' + s.top.chain + ' saves ' + money(s.better) + ' a year, after a bridge.'
+            s.top.protocol + ' on ' + s.top.chain + ' saves ' + money(s.better) + ' in a year, after fees.'
           ) : s.liquidation ? (
             'Safe until ' +
             lock +
@@ -240,7 +247,7 @@ export default function Borrow({ view, actions }) {
         <Go
           id="borrowGo"
           busy={s.busy}
-          disabled={!r || !(amount > 0) || over || small || !(s.collateral > 0) || !!q?.error}
+          disabled={!r || !(amount > 0) || over || small || !(s.collateral > 0) || !!q?.error || blocked(need)}
           onClick={() => act.borrow()}
         >
           {!owner

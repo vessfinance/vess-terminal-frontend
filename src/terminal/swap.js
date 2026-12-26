@@ -1,14 +1,18 @@
+import { acted, spoken } from './activity.js';
 import { networkBalance, holding, walletBalances } from './balances.js';
 import { quantity, balanceUsd } from './format.js';
 import { ethers } from 'ethers';
 import { venueFetch, timing, withRpc, measure, userError } from './runtime.js';
 import { LIFI_ROUTERS } from './contracts.js';
-import { esc, ERC20, FORK, switchChain, log, approve, sendTx, same, money } from './app.js';
+import { chainLabel, esc, ERC20, FORK, switchChain, log, approve, sendTx, same, money } from './app.js';
 import { $, bone, showLoading } from './shared.js';
 import { terminalState } from './state.js';
 import { walletProvider, connect, signer } from './wallet.js';
 import { Funding } from './funding.js';
 import { openBatch, flushBatch } from './transactions.js';
+import { discOf } from './logos.js';
+import { keepFor, readGas } from './costs.js';
+import { floorTo } from './assets.js';
 import { LIMIT_CHAINS, placeOrder, renderLimit } from './limit.js';
 
 // Swap & Bridge: any token → any token across 60+ EVM chains, routed by LI.FI (keyless API, browser-direct).
@@ -60,7 +64,7 @@ async function lifi(path, params) {
   const r = await venueFetch(LIFI + path + '?' + new URLSearchParams(params), {
     signal: AbortSignal.timeout(timing.api),
   });
-  if (r.status === 429) throw new Error('The route service is busy (rate limit). Wait a minute and try again.');
+  if (r.status === 429) throw new Error('The route service is busy. Wait a minute and try again.');
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.message || `LI.FI ${r.status}`);
   return j;
@@ -98,7 +102,7 @@ const trustedLogo = (src) =>
       src,
     ));
 const img = (src, cls, label = '') =>
-  `<span class="av ${cls || ''}" aria-hidden="true" data-l="${esc((label || '?')[0].toUpperCase())}">${trustedLogo(src) ? `<img referrerpolicy="no-referrer" src="${esc(src)}" alt="" loading="lazy" data-token-logo>` : ''}</span>`;
+  `<span class="av ${cls || ''}" aria-hidden="true" data-l="${esc((label || '?')[0].toUpperCase())}"${discOf(src) ? ` data-disc="${discOf(src)}"` : ''}>${trustedLogo(src) ? `<img referrerpolicy="no-referrer" src="${esc(src)}" alt="" loading="lazy" data-token-logo>` : ''}</span>`;
 const POPULAR = [
   1, 42161, 8453, 10, 137, 56, 43114, 324, 59144, 534352, 130, 146, 143, 999, 100, 5000, 81457, 34443,
 ];
@@ -262,11 +266,11 @@ async function swGo() {
       if (e.moved) sw.quote = q; // show the new amount, so the next click is for that one
       throw e;
     }
-    if (owner !== terminalState.account) throw Error('Wallet changed. Review this swap again.');
+    if (owner !== terminalState.account) throw Error('The wallet changed. Check the swap again.');
     sw.quote = q;
     renderSwap();
     await swChain(from.chainId);
-    if (owner !== terminalState.account) throw Error('Wallet changed. Review this swap again.');
+    if (owner !== terminalState.account) throw Error('The wallet changed. Check the swap again.');
     const s = await signer();
     await openBatch(from.chainId, s);
     terminalState.batch.expiresAt = requestedAt + 90000;
@@ -281,6 +285,13 @@ async function swGo() {
     const hash =
       (await sendTx(what, s, { to: t.to, data: t.data, value: BigInt(t.value || 0) })) || (await flushBatch(what));
     sw.bal = {};
+    acted(
+      q.toolDetails?.name || q.tool,
+      cross
+        ? `Sent ${spoken(amt)} ${from.symbol} to ${chainLabel(q.action.toToken.chainId)}`
+        : `Swapped ${spoken(amt)} ${from.symbol} for ${q.action.toToken.symbol}`,
+      { chainId: from.chainId, logo: q.toolDetails?.logoURI },
+    );
     if (cross && hash && terminalState.account && same(terminalState.account, q.action.fromAddress)) {
       sw.track = { hash, q, status: 'PENDING', sub: '' };
       trackBridge();
@@ -356,6 +367,7 @@ async function renderSwap() {
     $('swRetry').onclick = swInit;
     return;
   }
+  readGas(() => {});
   if (sw.needsQuote) {
     sw.needsQuote = false;
     requote();
@@ -460,9 +472,17 @@ async function showBalances(f, t, amt, go) {
   $('swFromBal').textContent = fb != null ? `Balance ${fmtAmt(+fb)}` : '';
   $('swToBal').textContent = tb != null ? `Balance ${fmtAmt(+tb)}` : '';
   $('swMax').hidden = fb == null;
-  if (terminalState.account && fb != null && amt > +fb + 1e-12 && !terminalState.busy) {
+  if (!terminalState.account || fb == null || terminalState.busy) return;
+  // Start from what the wallet holds. An edited amount stays.
+  if (!sw.typed && amt > +fb && +sendable(fb) > 0) {
+    return fill(sendable(fb), false);
+  }
+  if (amt > +fb + 1e-12) {
     go.disabled = true;
     go.textContent = `Not enough ${f.symbol}`;
+  } else if (isNative(f) && amt > +fb - keepFor(sw.from.chainId, +f.priceUSD)) {
+    go.disabled = true;
+    go.textContent = `Leave some ${f.symbol} for the fee`;
   }
 }
 
@@ -606,25 +626,30 @@ $('swToks').onclick = (e) => {
 $('swChainQ').oninput = renderPick;
 $('swTokQ').oninput = renderPick;
 $('swAmt').oninput = () => {
+  sw.typed = true;
   sw.quote = null;
   renderSwap();
   requote();
 };
+// Written the way typing would, so everything that shows the amount follows.
+function fill(value, typed = true) {
+  $('swAmt').value = value;
+  $('swAmt').dispatchEvent(new Event('input', { bubbles: true }));
+  sw.typed = typed;
+}
 $('swFlip').onclick = () => {
+  const q = sw.quote,
+    typed = sw.typed;
   [sw.from, sw.to] = [sw.to, sw.from];
-  if (sw.quote)
-    $('swAmt').value = +(+ethers.formatUnits(
-      sw.quote.estimate.toAmount,
-      sw.quote.action.toToken.decimals,
-    )).toPrecision(6);
-  sw.quote = null;
-  renderSwap();
-  requote();
+  fill(
+    q ? floorTo(+ethers.formatUnits(q.estimate.toAmount, q.action.toToken.decimals), 6) : $('swAmt').value,
+    typed,
+  );
 };
-$('swMax').onclick = async () => {
-  const b = await balanceOf('from');
-  if (b == null) return;
-  const keep = isNative(sw.from.token) ? Math.min(b * 0.02, 0.005) : 0; // leave a little native token for gas
+// The most that can be sent, as text: a coin that pays its own fee keeps a little back.
+function sendable(b) {
+  const t = sw.from.token,
+    keep = isNative(t) ? keepFor(sw.from.chainId, +t.priceUSD) : 0;
   // Cut, never round up: one digit too high and the wallet does not have enough.
   const digits = Math.min(8, sw.from.token.decimals),
     [whole, rest = ''] = keep
@@ -632,10 +657,12 @@ $('swMax').onclick = async () => {
           .toFixed(12)
           .split('.')
       : String(b).split('.');
-  $('swAmt').value = (whole + '.' + rest.slice(0, digits)).replace(/\.?0+$/, '');
-  sw.quote = null;
-  renderSwap();
-  requote();
+  return (whole + '.' + rest.slice(0, digits)).replace(/\.?0+$/, '');
+}
+$('swMax').onclick = async () => {
+  const b = await balanceOf('from');
+  if (b == null) return;
+  fill(sendable(b));
 };
 $('swSlipBtn').onclick = () => ($('swSlip').hidden = !$('swSlip').hidden);
 document.querySelectorAll('#swSlip button').forEach(

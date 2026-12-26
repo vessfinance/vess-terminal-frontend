@@ -1,3 +1,4 @@
+import Close from '../components/Close.jsx';
 import { Amount, Bone } from '../components/ui.jsx';
 import { LimitDetails, LimitOrders, LimitPrice } from './Limit.jsx';
 
@@ -49,10 +50,10 @@ export default function Swap({ view, actions }) {
         <section>
           <div className="sw-title">
             <div className="modes" id="swMode" role="group" aria-label="When to swap">
-              <button type="button" data-m="now" aria-pressed="true">
+              <button type="button" data-m="now" data-word="Swap &amp; Bridge" aria-pressed="true">
                 Swap &amp; Bridge
               </button>
-              <button type="button" data-m="limit" aria-pressed="false">
+              <button type="button" data-m="limit" data-word="Limit order" aria-pressed="false">
                 Limit order
               </button>
             </div>
@@ -139,9 +140,7 @@ export default function Swap({ view, actions }) {
         <div className="panel sw-dlg">
           <div className="panel-h">
             <h2 id="swPickTitle">Select token</h2>
-            <button type="button" className="text" id="swPickClose">
-              Close
-            </button>
+            <Close id="swPickClose" />
           </div>
           <div className="sw-pickbody">
             <div className="sw-chains">

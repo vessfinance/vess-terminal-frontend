@@ -45,6 +45,7 @@ export function networkBalance(rows) {
 async function scan(owner, current) {
   const index = [],
     chains = {};
+  let found = false;
   const catalog = apiJson('/api/portfolio/tokens').catch(() => ({}));
   const reads = Object.keys(RPCS).map(async (key) => {
     const id = Number(key),
@@ -68,12 +69,14 @@ async function scan(owner, current) {
       owner,
       (t) => index.push(t),
       () => {},
-    ),
+    ).then(() => (found = true)),
     Portfolio.earlyBalances(owner, (t) => index.push(t)),
   );
   await Portfolio.timeout(Promise.allSettled(reads), 3500).catch(() => {});
-  return Portfolio.merge(index, chains);
+  return { rows: Portfolio.merge(index, chains), found };
 }
+// Without the index of every network, a token can be missing without anyone knowing.
+const marked = (balances, found) => Object.assign(balances, { partial: !found });
 let pending;
 export async function walletBalances(current = terminalState.walletChainId) {
   const { account, walletRevision } = terminalState;
@@ -85,7 +88,7 @@ export async function walletBalances(current = terminalState.walletChainId) {
     (snapshot.loading || (snapshot.at && Date.now() - snapshot.at < 120000))
   ) {
     if (snapshot.loading) await Portfolio.timeout(snapshot.ready, 3500).catch(() => {});
-    return groupBalances(Portfolio.merge(snapshot.index, snapshot.chains));
+    return marked(groupBalances(Portfolio.merge(snapshot.index, snapshot.chains)), snapshot.found);
   }
   if (FORK) return new Map();
   if (
@@ -102,7 +105,8 @@ export async function walletBalances(current = terminalState.walletChainId) {
       revision: walletRevision,
       cache: sw.bal,
       time: Date.now(),
-      rows: scan(account, current),
+      scan: scan(account, current),
     };
-  return groupBalances(await pending.rows);
+  const { rows, found } = await pending.scan;
+  return marked(groupBalances(rows), found);
 }

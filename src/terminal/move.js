@@ -1,3 +1,4 @@
+import { acted } from './activity.js';
 import { ethers } from 'ethers';
 import {
   allLoans,
@@ -225,6 +226,7 @@ async function moveLoan(shown, to) {
     terminalState.positions = terminalState.positions.filter((x) => x !== shown);
     dropFound('loans', shown);
     terminalState.busy = false;
+    acted(to.protocol, `Moved the ${assetOf(r.asset.symbol)} loan here from ${r.protocol}`, r);
     log(`Done. Your loan is with ${to.protocol} now.`, 'ok');
     done = true;
   } catch (x) {

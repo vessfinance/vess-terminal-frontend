@@ -1,3 +1,4 @@
+import { acted, spoken } from './activity.js';
 import { setPicker } from './picker.js';
 import { fmtUsd, money, pct, heat } from './format.js';
 import { borrowStore, loansStore } from './stores.js';
@@ -7,6 +8,8 @@ import {
   assetOptions,
   ETH_GAS,
   exampleOf,
+  noDust,
+  figure,
   floorTo,
   heldIn,
   isNativeToken,
@@ -50,8 +53,9 @@ import { op, renderOptions } from './options.js';
 import { VENUES } from './venues.js';
 import { batched } from './multicall.js';
 import { dropFound, elsewhere, noteRead, renderHome, scanEverywhere, scanning } from './home.js';
-import { fixedQuote, fixedRows, inTerm, openFixed, readFixed, termsOf } from './fixed.js';
-import { bring, needOf } from './need.js';
+import { after, most as topOf, readGas, roomy, STEPS } from './costs.js';
+import { chosenTerm, fixedQuote, fixedRows, inTerm, openFixed, readFixed, termsOf } from './fixed.js';
+import { bring, needOf, owned } from './need.js';
 import { renderSwap, img, networkLogo } from './swap.js';
 
 const NATIVE = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
@@ -152,6 +156,29 @@ function risk(r) {
   return { used, level, label: { safe: 'Lower risk', ok: 'Moderate', risky: 'Risky', over: 'Over limit' }[level] };
 }
 
+// What a loan costs in a year, or until its date: the interest, and getting in and out.
+const loanUsd = (r) => (terminalState.debtAuto ? debtFor(r) : num('amount')) * priceOf(r.asset);
+const loanCost = (r, col) => {
+  const usd = loanUsd(r);
+  return -after({
+    chainId: r.chainId,
+    token: r.collateral,
+    amount: col,
+    usd,
+    gain: -usd * r.apy * (r.years ?? 1),
+    units: STEPS.loan,
+  }).keeps;
+};
+// The cheapest for this amount, among lenders where the loan is a small part of what is left.
+function cheapest(list, col) {
+  const wide = list.filter((r) => roomy(r.liquidityUsd, loanUsd(r), MIN_LOAN_LIQUIDITY));
+  return topOf(wide.length ? wide : list, (r) => -loanCost(r, col));
+}
+const nearby = (list, held, col) => {
+  const here = list.filter((r) => held[r.chainId] >= col);
+  return here.length ? here : list;
+};
+
 // Until the slider or the amount is touched, the loan uses about half of what the market allows.
 const TARGET = 0.5;
 const targetLtv = (r) => Math.min(terminalState.ltv ?? r.ltv * TARGET, r.ltv - 0.01);
@@ -159,6 +186,7 @@ const targetLtv = (r) => Math.min(terminalState.ltv ?? r.ltv * TARGET, r.ltv - 0
 function render() {
   if (document.body.dataset.view === 'borrow') {
     readFunds(render);
+    readGas(render);
     readFixed();
     scanEverywhere();
   }
@@ -166,29 +194,37 @@ function render() {
     both = [...pair.rows, ...pair.dated],
     held = heldIn(both, (r) => r.collateral),
     most = held && Object.keys(held).sort((a, b) => held[b] - held[a])[0],
-    max = most ? floorTo(spendable(both, (r) => r.collateral, most)) : 0;
+    total = Math.max(totalHeld(held), held ? owned(pair.lock) : 0),
+    max = floorTo(most ? spendable(both, (r) => r.collateral, most) : total * 0.97);
   // Start from what the wallet holds. An edited amount stays.
-  if (!terminalState.lockTouched && data.loans.length) $('collateral').value = max || exampleOf(pair.lock);
+  if (!terminalState.lockTouched && data.loans.length)
+    $('collateral').value = noDust(max, pair.lock) || exampleOf(pair.lock);
   const list = candidates(),
     col = num('collateral'),
     // A lender whose smallest loan is larger than this one is not suggested.
     works = (r) =>
       (terminalState.debtAuto || yourLtv(r) <= r.ltv) &&
       !(r.min > (terminalState.debtAuto ? debtFor(r) : num('amount'))),
-    top = list.find(works) || list[0],
-    near = held ? list.find((r) => works(r) && col > 0 && held[r.chainId] >= col) : null,
+    top = cheapest(list.filter(works), col) || list[0],
+    near =
+      held && col > 0
+        ? cheapest(
+            list.filter((r) => works(r) && held[r.chainId] >= col),
+            col,
+          )
+        : null,
     picked = terminalState.borrowKey ? list.find((r) => mkey(r) === terminalState.borrowKey) : null,
     best = terminalState.borrowKey ? picked : near || top;
   // What the same loan costs without a date, for comparing the two.
   const free = terminalState.borrowTerm ? candidates(null) : list,
-    any = (held && free.find((r) => col > 0 && held[r.chainId] >= col)) || free[0];
+    any = terminalState.borrowTerm ? cheapest(held && col > 0 ? nearby(free, held, col) : free, col) : best;
   if (terminalState.debtAuto && best) $('amount').value = debtFor(best);
   const amt = num('amount'),
     usd = best ? amt * priceOf(best.asset) : amt,
     c = best ? colUsd(best) : 0,
     k = best ? risk(best) : null,
     fits = k && isFinite(k.used) && amt > 0;
-  const better = !terminalState.borrowKey && near && top !== near ? usd * (near.apy - top.apy) : 0;
+  const better = !terminalState.borrowKey && near && top !== near ? loanCost(near, col) - loanCost(top, col) : 0;
   borrowStore.set({
     list,
     pending: !data.loans.length,
@@ -210,12 +246,12 @@ function render() {
     liquidation: fits && k.used < 1 ? usd / (col * (best.lt || best.ltv)) : null,
     against: best && !dollarRisk(best) ? pair.debt : '',
     held,
-    total: totalHeld(held),
+    total,
     max,
     need: best && col > 0 ? needOf({ chainId: best.chainId, token: best.collateral, amount: col }) : null,
     network: !!$('chain').value,
     busy: terminalState.busy,
-    terms: pair.terms,
+    terms: chosenTerm(pair.terms, terminalState.borrowTerm, best),
     term: terminalState.borrowTerm,
     any: any?.apy,
     quote: best?.fixed && amt > 0 ? fixedQuote(best, 'borrow', amt, render) : null,
@@ -450,7 +486,7 @@ async function switchChain(id, provider = walletProvider()) {
           },
         ],
       }); // adds + switches
-    throw new Error(`Switch your wallet to chain ${id} (add it to your wallet first if missing).`);
+    throw new Error(`Switch your wallet to ${chainLabel(id)} first.`);
   }
 }
 
@@ -460,6 +496,7 @@ async function switchChain(id, provider = walletProvider()) {
 const send = (label, c, fn, args, value = 0n) =>
   sendTx(label, c.runner, { to: c.target, data: c.interface.encodeFunctionData(fn, args), value });
 // raw calldata (aggregator swaps) and contract calls share this path
+const ETHER = { symbol: 'ETH', decimals: 18 };
 async function sendTx(label, s, tx, plan) {
   if (!plan && terminalState.batch) return void terminalState.batch.calls.push({ label, s, tx });
   const revision = terminalState.walletRevision;
@@ -471,7 +508,9 @@ async function sendTx(label, s, tx, plan) {
     const bal = await s.provider.getBalance(await s.getAddress());
     if (bal <= tx.value)
       throw new Error(
-        `${label}: not enough ETH. Wallet has ${(+ethers.formatEther(bal)).toFixed(4)} ETH, needs ${ethers.formatEther(tx.value)} + gas.`,
+        tx.value > bal
+          ? `You have ${figure(bal, ETHER)}. This needs ${figure(tx.value, ETHER, true)} and a little more for the network fee.`
+          : 'Keep a little ETH for the network fee.',
       );
     throw new Error(`${label} would fail: ${e.reason || userError(e)}`);
   }
@@ -499,9 +538,7 @@ async function ensureCollateral(s, r, amt, spender, approveAmt = amt) {
   const bal = await t.balanceOf(me);
   if (bal < amt) {
     if (!wrapsEth(r.chainId, r.collateral))
-      throw new Error(
-        `Need ${ethers.formatUnits(amt - bal, r.collateral.decimals)} more ${r.collateral.symbol} on ${r.chain}.`,
-      );
+      throw new Error(`You need ${figure(amt - bal, r.collateral, true)} more on ${r.chain}.`);
     await send(`Wrap ${ethers.formatEther(amt - bal)} ETH`, t, 'deposit', [], amt - bal);
   }
   await approve(t, spender, approveAmt, r.collateral.symbol);
@@ -537,7 +574,7 @@ async function collateralShortfall(r, required, owner) {
   }
   const provider = new ethers.BrowserProvider(wallet);
   if (Number((await provider.getNetwork()).chainId) !== (FORK || r.chainId))
-    throw Error('Check your wallet network and retry.');
+    throw Error('Check your wallet and try again.');
   return read(provider);
 }
 
@@ -555,7 +592,7 @@ export function reviewBorrow(job) {
     !market ||
     ![amount, col].every((v) => typeof v === 'string' && v.length <= 78 && /^\d*\.?\d+$/.test(v) && +v > 0)
   ) {
-    log('The original loan is unavailable. Review current markets before borrowing.', 'bad');
+    log('The loan you picked is gone. Choose another one.', 'bad');
     return false;
   }
   selectBorrowMarket(market, amount, col);
@@ -596,7 +633,7 @@ async function borrow(r) {
   if (!(+amount > 0) || !(+col > 0)) return log('Enter what you lock and what you borrow.', 'bad');
   const l = yourLtv(r);
   if (l > r.ltv)
-    return log(`LTV ${pct(l)} exceeds ${r.protocol}'s limit ${pct(r.ltv)}. Add collateral or borrow less.`, 'bad');
+    return log(`${r.protocol} lends up to ${pct(r.ltv)} of what you lock. Lock more or borrow less.`, 'bad');
   terminalState.busy = true;
   render();
   renderPositions();
@@ -616,7 +653,7 @@ async function borrow(r) {
           (x) => mkey(x) === mkey(r) && same(x.collateral.address, r.collateral.address) && x.ltv === r.ltv,
         )
       )
-        throw Error('Wallet or loan changed. Review the loan again.');
+        throw Error('Something changed. Check the loan again.');
     };
     checkRequest();
     if (missing > 0n) {
@@ -633,22 +670,17 @@ async function borrow(r) {
       return bring(need, returnTo(r, missing));
     }
     if (l > r.ltv * SAFE) {
-      const threshold = r.lt || r.ltv,
-        factor = threshold / l,
-        drop = 1 - 1 / factor;
-      const message =
-        'LTV ' +
-        pct(l) +
-        ' · Health factor ' +
-        factor.toFixed(2) +
-        '\nEstimated liquidation at ' +
-        money(priceOf(r.collateral) / factor) +
-        ' per ' +
-        assetOf(r.collateral.symbol) +
-        ', a ' +
-        pct(drop) +
-        ' drop. Interest and other positions can move this threshold.';
-      if (!(await reviewAction('Review liquidation risk', message, 'Continue borrowing'))) return;
+      const factor = (r.lt || r.ltv) / l,
+        message =
+          assetOf(r.collateral.symbol) +
+          ' only has to fall ' +
+          pct(1 - 1 / factor) +
+          ', to ' +
+          money(priceOf(r.collateral) / factor) +
+          ', and ' +
+          r.protocol +
+          ' starts to sell what you locked to pay back the loan.';
+      if (!(await reviewAction('This loan is close to its limit', message, 'Borrow anyway'))) return;
       checkRequest();
     }
 
@@ -682,6 +714,7 @@ async function borrow(r) {
         r.protocol + ' did not give the loan. Your ' + assetOf(r.collateral.symbol) + ' is deposited there.',
       );
     terminalState.busy = false;
+    acted(r.protocol, `Borrowed ${spoken(amount)} ${assetOf(r.asset.symbol)}`, r);
     log(`Done. ${amount} ${r.asset.symbol} is in your wallet.`, 'ok');
   } catch (e) {
     terminalState.batch = null;
@@ -1023,7 +1056,7 @@ async function closePosition(shown) {
       }
       if (have < e.debt)
         throw new Error(
-          `You owe ${ethers.formatUnits(e.debt, r.asset.decimals)} ${r.asset.symbol} (incl. interest) but hold ${ethers.formatUnits(have, r.asset.decimals)}. Top up ${ethers.formatUnits(e.debt - have, r.asset.decimals)} ${r.asset.symbol} first.`,
+          `You owe ${figure(e.debt, r.asset, true)} and have ${figure(have, r.asset)}. You need ${figure(e.debt - have, r.asset, true)} more to close it.`,
         );
     }
     const allow = e.debt + e.debt / 1000n + 1n; // 0.1% headroom for interest accrued until the tx lands
@@ -1051,7 +1084,7 @@ async function closePosition(shown) {
       if (e.debt > 0n) await to.repayAll(allow);
       kept = otherDebt;
       if (otherDebt)
-        log('Collateral left in place: you still owe other assets in this pool. Close those first.', 'warn');
+        log('What you locked stays there, because you still owe something else in this pool.', 'warn');
       else if (e.col > 0n)
         for (const o of [{ r, token: r.collateral, amount: e.col }, ...(e.others || [])])
           await lender(
@@ -1067,7 +1100,8 @@ async function closePosition(shown) {
     terminalState.positions = terminalState.positions.filter((x) => x !== shown);
     dropFound('loans', shown);
     terminalState.busy = false;
-    log('Position closed. Collateral is back in your wallet.', 'ok');
+    acted(r.protocol, `Paid back the ${assetOf(r.asset.symbol)} loan`, r);
+    log('Loan closed. What you locked is back in your wallet.', 'ok');
   } catch (err) {
     terminalState.batch = null;
     terminalState.busy = false;
@@ -1105,8 +1139,7 @@ async function manageLoan(e, action, text) {
       throw Error(`You do not have ${text} ${assetOf(token.symbol)} on ${r.chain}.`);
     if (action === 'add') {
       const missing = await collateralShortfall(r, amt, me);
-      if (missing > 0n)
-        throw Error(`You need ${ethers.formatUnits(missing, token.decimals)} more ${token.symbol} on ${r.chain}.`);
+      if (missing > 0n) throw Error(`You need ${figure(missing, token, true)} more on ${r.chain}.`);
     }
     await openBatch(r.chainId, s);
     const label =
@@ -1126,6 +1159,8 @@ async function manageLoan(e, action, text) {
     if (action === 'borrow') await unwrap(s, asLoan(r), amt);
     await flushBatch(label);
     terminalState.busy = false;
+    const did = { add: 'Added', borrow: 'Borrowed', repay: 'Paid back', withdraw: 'Took out' }[action];
+    acted(r.protocol, `${did} ${spoken(text)} ${assetOf(token.symbol)}`, r);
     log('Done. Your loan is updated.', 'ok');
     done = true;
   } catch (err) {

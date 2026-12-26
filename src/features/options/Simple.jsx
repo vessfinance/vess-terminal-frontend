@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Amount, Bone, Examples, Facts, FootBones, Go, Result, setAmount } from '../../components/ui.jsx';
 import { dollars } from '../../terminal/format.js';
 import { amount, cents, chanceAbove, day, price } from './common.js';
+import Need, { blocked, needAction } from '../../components/Need.jsx';
 import Chart from './Chart.jsx';
 import Positions from './Positions.jsx';
 
@@ -209,7 +210,9 @@ export function Buy({ s, act }) {
           <div className="under">
             {free != null ? (
               <>
-                <span>{amount(Math.floor(free * 100) / 100)} USDC on Derive</span>
+                <span>
+                  {free > 0 ? 'You have ' + amount(Math.floor(free * 100) / 100) : 'You have no'} USDC on Derive
+                </span>
                 {free > 0 && (
                   <button
                     type="button"
@@ -314,7 +317,7 @@ export function Earn({ s, act }) {
   const above = chanceAbove(spot, strike, swing),
     chance = above == null ? null : Math.round((put ? 1 - above : above) * 100);
   const get = quote ? quote.net : s.estimate;
-  const short = s.owner && s.held != null && s.locks > s.held;
+  const need = s.owner && !quote && s.need;
   const values = [1, 5, 10].map((n) =>
     put ? Math.ceil((s.least * n) / 100) * 100 : +(s.least * n).toPrecision(6),
   );
@@ -333,12 +336,10 @@ export function Earn({ s, act }) {
                 (stage === 'approve'
                   ? ` Approve ${amount(s.locks)} ${unit} first, then you see a fresh price before you sign.`
                   : ` ${cents(quote.fee)} for gas is already taken off.`)
-              : short
-                ? `You have ${amount(s.held)} ${unit} on ${s.network}.`
-                : put
-                  ? `If ${under} ends below ${price(strike)}, you buy it at ${price(strike)}.`
-                  : `If ${under} ends above ${price(strike)}, yours sells at ${price(strike)}.`;
-  const plain = !s.failed && !s.invalid && !s.result && !quote && !short && stage !== 'network';
+              : put
+                ? `If ${under} ends below ${price(strike)}, you buy it at ${price(strike)}.`
+                : `If ${under} ends above ${price(strike)}, yours sells at ${price(strike)}.`;
+  const plain = !s.failed && !s.invalid && !s.result && !quote && stage !== 'network';
   return (
     <>
       <Title>
@@ -380,7 +381,13 @@ export function Earn({ s, act }) {
             unit={<span className="unit-text">{unit}</span>}
           />
           <div className="under">
-            {s.owner && s.held != null && <span>You have {amount(s.held)}</span>}
+            {s.owner && s.held != null && (
+              <span>
+                {s.held > 0
+                  ? 'You have ' + amount(s.held) + ' ' + unit
+                  : 'You have no ' + unit + ' on ' + s.network}
+              </span>
+            )}
             {s.owner && s.held > 0 ? (
               <button type="button" className="text" onClick={() => setAmount('lockAmt', s.held)}>
                 Max
@@ -424,6 +431,17 @@ export function Earn({ s, act }) {
           </div>
         </div>
       </div>
+      {need && (
+        <Need
+          need={need}
+          max={s.held}
+          least={s.least}
+          busy={!!s.working}
+          onBring={act.fund}
+          onGas={act.gas}
+          onUse={(v) => setAmount('lockAmt', v)}
+        />
+      )}
       <Chart
         {...{ s, spot, swing, step, target: top }}
         trade={{
@@ -454,13 +472,13 @@ export function Earn({ s, act }) {
         </div>
         <Go
           id="lockGo"
-          disabled={!act.connect || !!s.working || !!s.invalid || stage === 'fork'}
+          disabled={!act.connect || !!s.working || !!s.invalid || stage === 'fork' || blocked(need)}
           onClick={
             stage === 'connect'
               ? act?.connect
               : stage === 'unknown'
                 ? act?.checked
-                : stage === 'fund' || (short && !quote)
+                : stage === 'fund' || need
                   ? act?.fund
                   : act?.act
           }
@@ -470,15 +488,17 @@ export function Earn({ s, act }) {
               ? 'Connect wallet'
               : stage === 'unknown'
                 ? 'I have checked'
-                : stage === 'fund' || (short && !quote)
-                  ? 'Add ' + unit
-                  : stage === 'network'
-                    ? 'Switch to ' + s.network
-                    : stage === 'approve'
-                      ? 'Approve ' + unit
-                      : stage === 'accept'
-                        ? 'Accept ' + cents(quote.net)
-                        : `Lock ${amount(s.locks)} ${unit}`)}
+                : need
+                  ? needAction(need)
+                  : stage === 'fund'
+                    ? 'Add ' + unit
+                    : stage === 'network'
+                      ? 'Switch to ' + s.network
+                      : stage === 'approve'
+                        ? 'Approve ' + unit
+                        : stage === 'accept'
+                          ? 'Accept ' + cents(quote.net)
+                          : `Lock ${amount(s.locks)} ${unit}`)}
         </Go>
       </div>
       <Positions s={s} act={act} />

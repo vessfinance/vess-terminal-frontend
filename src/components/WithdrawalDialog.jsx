@@ -1,3 +1,5 @@
+import Close from './Close.jsx';
+
 export default function WithdrawalDialog() {
   return (
     <>
@@ -7,22 +9,20 @@ export default function WithdrawalDialog() {
       <dialog className="panel" id="wdDialog" aria-labelledby="wdTitle">
         <div className="panel-h">
           <h2 id="wdTitle">Withdraw</h2>
-          <button type="button" className="btn btn-sm" id="wdClose">
-            Close
-          </button>
+          <Close id="wdClose" />
         </div>
         <div className="ticket-body">
           <section id="wdForm">
             <div id="wdSubRow">
-              <label htmlFor="wdSub">Derive subaccount</label>
+              <label htmlFor="wdSub">Derive account</label>
               <button type="button" className="sel" id="wdSub" />
             </div>
             <div className="field">
               <label htmlFor="wdAmount" id="wdAmountLabel">
-                Withdrawal amount
+                You take out
               </label>
               <div className="box">
-                <input id="wdAmount" inputMode="decimal" placeholder="0.00" autoComplete="off" maxLength="40" />
+                <input id="wdAmount" inputMode="decimal" placeholder="0" autoComplete="off" maxLength="40" />
                 <span className="unit" id="wdUnit">
                   USDC
                 </span>
@@ -30,15 +30,21 @@ export default function WithdrawalDialog() {
             </div>
             <p id="wdAvailable"></p>
             <div id="wdFeeRow">
-              <label htmlFor="wdFee">Maximum Derive fee in USD</label>
+              <label htmlFor="wdFee">Fee, at most, in USD</label>
               <div className="box">
                 <input id="wdFee" inputMode="decimal" defaultValue="1.50" maxLength="10" />
               </div>
             </div>
-            <label htmlFor="wdChain">Receive on</label>
-            <button type="button" className="sel" id="wdChain" />
-            <label htmlFor="wdToken">Receive token</label>
-            <button type="button" className="sel" id="wdToken" />
+            <div className="two">
+              <div>
+                <label htmlFor="wdToken">You get</label>
+                <button type="button" className="sel" id="wdToken" />
+              </div>
+              <div>
+                <label htmlFor="wdChain">On</label>
+                <button type="button" className="sel" id="wdChain" />
+              </div>
+            </div>
           </section>
           <p id="wdPath"></p>
           <div id="wdReview"></div>

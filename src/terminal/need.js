@@ -1,6 +1,7 @@
 import { chainLabel } from './app.js';
-import { assetOf, assetPrice, ETH_GAS, heldIn, wrapsEth } from './assets.js';
-import { heldBy, nativeEth } from './funds.js';
+import { assetOf, assetPrice, ETH_GAS, floorTo, heldIn, spendable, wrapsEth } from './assets.js';
+import { bringCost } from './costs.js';
+import { askNetwork, heldBy, nativeEth } from './funds.js';
 import { Funding, openFunding } from './funding.js';
 import { fundsStore } from './stores.js';
 
@@ -16,15 +17,15 @@ const GAS = {
   42220: 'CELO',
   43114: 'AVAX',
 };
-export function needOf({ chainId, token, amount }) {
-  const funds = fundsStore.get(),
-    held = heldIn([{ chainId }], () => token);
-  if (!held || !(amount > 0)) return null;
-  const name = assetOf(token.symbol),
-    have = held[chainId] || 0,
-    missing = amount - have;
-  if (missing <= amount * 1e-6) return null;
-  const rows = [...funds.balances]
+// Everything in the wallet that is worth something here, one entry per asset and network, the most first.
+let rows = [],
+  rowsOf = null;
+function sources() {
+  const funds = fundsStore.get();
+  if (!funds) return [];
+  if (rowsOf === funds) return rows;
+  rowsOf = funds;
+  rows = [...funds.balances]
     .flatMap(([id, list]) =>
       [...list.values()].map((t) => ({
         chainId: +id,
@@ -40,35 +41,78 @@ export function needOf({ chainId, token, amount }) {
       if (twin) Object.assign(twin, { amt: twin.amt + t.amt, usd: twin.usd + t.usd });
       return twin ? all : [...all, t];
     }, [])
-    .filter((t) => t.usd > 0.01 && assetPrice(t.name) > 0 && !(t.chainId === chainId && t.name === name))
     .sort((a, b) => b.usd - a.usd);
-  const same = rows.find((t) => t.name === name),
-    from = same || rows[0] || null,
+  return rows;
+}
+// All of an asset in the wallet, on every network.
+export const owned = (name) => sources().reduce((n, t) => n + (t.name === name ? t.amt : 0), 0);
+// What is missing, from what is known already. exact: only this very token will do, so WETH is not ETH.
+export function gapOf({ chainId, token, amount, exact }) {
+  const held = exact ? heldBy([[chainId, token]]) : heldIn([{ chainId }], () => token);
+  if (!held || !(amount > 0)) return null;
+  const name = exact ? token.symbol : assetOf(token.symbol),
+    have = held[chainId] || 0,
+    missing = amount - have;
+  if (missing <= amount * 1e-6) return null;
+  const price = assetPrice(assetOf(name)),
+    worth = missing * price,
+    others = sources().filter(
+      (t) => t.usd > 0.01 && assetPrice(t.name) > 0 && !(t.chainId === chainId && t.name === name),
+    ),
+    // The same asset from another network, else whatever is enough for it, else the most there is.
+    enough = (t) => t.usd >= worth * 0.97,
+    from =
+      others.find((t) => t.name === name && enough(t)) ||
+      others.find((t) => t.chainId === chainId && enough(t)) ||
+      others.find(enough) ||
+      others.find((t) => t.name === name) ||
+      others[0] ||
+      null,
     gas = ETH_GAS.has(chainId) ? 'ETH' : GAS[chainId];
-  return {
+  // Nothing in the wallet covers it. That comes before any talk of networks.
+  const bare = !from || !enough(from),
+    here = exact ? have : spendable([{ chainId }], () => token, chainId),
+    // Getting it here takes a little off.
+    there = from && price > 0 ? (from.usd * 0.97) / price : 0;
+  const need = {
     chainId,
     chain: chainLabel(chainId),
     token,
+    exact,
     name,
     amount,
     have,
     missing,
-    worth: missing * assetPrice(name),
+    worth,
     from,
-    how: !from ? 'get' : from.chainId === chainId ? 'swap' : same ? 'bridge' : 'both',
+    bare,
+    total: have + others.reduce((n, t) => n + (t.name === name ? t.amt : 0), 0),
+    can: bare ? floorTo(Math.max(here, there)) : 0,
+    how: !from ? 'get' : from.chainId === chainId ? 'swap' : from.name === name ? 'bridge' : 'both',
     // Nothing happens on a network without its own coin to pay for it.
     gas: gas && name !== gas && !heldBy([[chainId, nativeEth]])?.[chainId] ? gas : null,
   };
+  return { ...need, move: bringCost(need) };
+}
+// The same for the market on the page. Before it says that there is not enough, the network itself is asked.
+export function needOf(ask) {
+  const need = gapOf(ask);
+  if (!need?.bare || fundsStore.get().balances.partial) return need;
+  const { chainId, token, exact } = ask,
+    state = askNetwork(chainId, !exact && wrapsEth(chainId, token) ? [token, nativeEth] : [token]);
+  return { ...need, short: state === 'read', checking: state === 'busy' };
 }
 // ETH arrives as ETH, so there is some for network fees as well. The lender's own step wraps it.
 export const arrivesAs = (chainId, token) => (wrapsEth(chainId, token) ? { ...nativeEth, symbol: 'ETH' } : token);
 export function bring(need, more = {}) {
-  const { chainId, token, name, chain, worth, from } = need;
+  const { chainId, token, name, chain, worth, from, exact } = need,
+    eth = !exact && wrapsEth(chainId, token);
   return openFunding({
-    ...Funding.wallet(name + ' on ' + chain, chainId, arrivesAs(chainId, token)),
-    countsEth: wrapsEth(chainId, token),
+    ...Funding.wallet(name + ' on ' + chain, chainId, exact ? token : arrivesAs(chainId, token)),
+    countsEth: eth,
+    missing: need.missing,
     // ETH also pays for the steps that follow.
-    wantUsd: worth + (wrapsEth(chainId, token) ? (chainId === 1 ? 4 : 0.2) : 0),
+    wantUsd: worth + (eth ? (chainId === 1 ? 4 : 0.2) : 0),
     from,
     ...more,
   });

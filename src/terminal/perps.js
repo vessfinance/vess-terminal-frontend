@@ -1,3 +1,4 @@
+import { acted, spoken } from './activity.js';
 import { perpManageStore } from './stores.js';
 import { ethers } from 'ethers';
 import { tradingKey, keyLifetime, saveKey } from './sessions.js';
@@ -90,11 +91,34 @@ let pp = {
   pslip: 0.005,
   pick: { kind: 'all', sort: 'vol', dir: -1, q: '', i: 0 },
   ind: stored('pp-ind', { Volume: true }),
+  unit: stored('pp-unit', 'usd'),
   favs: new Set(stored('pp-favs', [])),
 };
 
 const market = (c = pp.coin) => pp.markets.find((m) => m.name === c);
 const midOf = (m) => +pp.mids[m.name] || +m.midPx || +m.markPx;
+// The price that turns a size in the asset into dollars.
+function sizePx() {
+  const r = selRow(),
+    m = isHl(r) && market(r.id);
+  if (!m) return r?.px || 0;
+  return (pp.type === 'limit' && +$('ppPx').value) || midOf(m) || 0;
+}
+// What is typed can be dollars or the asset itself. Everything else counts in dollars.
+const sizeUsd = () => (+$('ppSz').value || 0) * (pp.unit === 'coin' ? sizePx() : 1);
+// Dollars as an amount of the asset, in the steps the market trades in, never more than asked for.
+function coinsFor(usd) {
+  const r = selRow(),
+    px = sizePx(),
+    m = isHl(r) && market(r.id);
+  if (!(px > 0) || !(usd > 0)) return 0;
+  const digits = m ? m.szDecimals : Math.max(0, Math.min(8, 4 - Math.floor(Math.log10(usd / px)))),
+    step = 10 ** digits;
+  return Math.floor((usd / px) * step + 1e-9) / step;
+}
+const inUnit = (usd) => (pp.unit === 'coin' ? coinsFor(usd) || '' : usd);
+// Markets of other Hyperliquid builders carry their dex in front: xyz:TSLA.
+const bare = (coin) => coin.split(':').at(-1);
 const agentKey = () => tradingKey('hl')?.key;
 const fmtPx = (x) =>
   !isFinite(x) || x == null
@@ -487,12 +511,16 @@ async function enableTrading() {
 async function placeOrder() {
   const m = market(),
     isBuy = pp.side === 'long',
-    usd = +$('ppSz').value || 0,
+    usd = sizeUsd(),
     mid = midOf(m);
   const px = pp.type === 'market' ? mid * (isBuy ? 1 + MKT_SLIP : 1 - MKT_SLIP) : +$('ppPx').value;
   if (usd < 10) return log("Hyperliquid's minimum order is $10.", 'bad');
   if (!(px > 0)) return log('Enter a limit price.', 'bad');
-  const s = HL.szWire(usd / (pp.type === 'market' ? mid : px), m.szDecimals);
+  // A size in the asset is sent as it was typed.
+  const s = HL.szWire(
+    pp.unit === 'coin' ? +$('ppSz').value : usd / (pp.type === 'market' ? mid : px),
+    m.szDecimals,
+  );
   if (!(+s > 0)) return log(`Too small: ${m.name} trades in steps of ${10 ** -m.szDecimals}.`, 'bad');
   terminalState.busy = true;
   renderPerps();
@@ -517,7 +545,10 @@ async function placeOrder() {
     };
     if (useBuilder()) a.builder = { b: BUILDER, f: BUILDER_F };
     log(`${isBuy ? 'Long' : 'Short'} ${s} ${m.name} (${pp.type}, ${pp.lev}×)…`);
-    const st = (await l1(a)).data.statuses[0];
+    const st = (await l1(a)).data.statuses[0],
+      side = isBuy ? 'Bought' : 'Sold';
+    if (st.filled) acted('Hyperliquid', `${side} ${spoken(st.filled.totalSz)} ${bare(m.name)}`);
+    else if (st.resting) acted('Hyperliquid', `Limit order, ${isBuy ? 'buy' : 'sell'} ${s} ${bare(m.name)}`);
     log(
       st.filled
         ? `Filled ${st.filled.totalSz} ${m.name} at $${fmtPx(+st.filled.avgPx)}.`
@@ -592,6 +623,7 @@ const setExits = (p, tp, sl) =>
     // The new ones go in before the old ones leave, so there is never a moment without.
     if (orders.length) await l1({ type: 'order', orders, grouping: 'positionTpsl' });
     if (old.length) await l1({ type: 'cancel', cancels: old.map((o) => ({ a: m.i, o: o.oid })) });
+    acted('Hyperliquid', `${orders.length ? 'Set' : 'Removed'} take profit and stop loss on ${bare(p.coin)}`);
     return orders.length
       ? 'Set. It stays on Hyperliquid when you close Vess.'
       : 'Take profit and stop loss removed.';
@@ -600,6 +632,7 @@ const addMargin = (p, usd) =>
   onPosition(async () => {
     const m = await marketOf(p.coin);
     await l1({ type: 'updateIsolatedMargin', asset: m.i, isBuy: true, ntli: Math.round(usd * 1e6) });
+    acted('Hyperliquid', `Added ${spoken(usd)} USDC to the ${bare(p.coin)} position`);
     return `Added ${usd} USDC of margin.`;
   });
 // part: the share to close, 1 for all of it.
@@ -628,6 +661,7 @@ async function closePerp(p, part = 1) {
     };
     if (useBuilder()) a.builder = { b: BUILDER, f: BUILDER_F };
     const st = (await l1(a)).data.statuses[0];
+    acted('Hyperliquid', `Closed ${part < 1 ? 'part of ' : ''}the ${bare(p.coin)} ${long ? 'long' : 'short'}`);
     log(st.filled ? `Closed ${st.filled.totalSz} ${p.coin} at $${fmtPx(+st.filled.avgPx)}.` : 'Close sent.', 'ok');
   } catch (e) {
     log(hlError(e.message), 'bad');
@@ -639,6 +673,7 @@ async function closePerp(p, part = 1) {
 async function cancelOrder(o) {
   try {
     await l1({ type: 'cancel', cancels: [{ a: market(o.coin).i, o: o.oid }] });
+    acted('Hyperliquid', `Cancelled an order on ${bare(o.coin)}`);
     log(`Cancelled ${o.coin} order #${o.oid}.`, 'ok');
   } catch (e) {
     log(e.message, 'bad');
@@ -698,12 +733,13 @@ async function loadFills() {
 async function poolOrder() {
   const r = selRow(),
     long = pp.side === 'long',
-    usd = +$('ppSz').value || 0,
+    usd = sizeUsd(),
     lev = pp.lev;
   terminalState.busy = true;
   renderPerps();
   try {
     await (r.v === 'gmx' ? gmxOpen : gnsOpen)(r, { long, usd, lev, slip: pp.pslip });
+    acted(VENUES[r.v].name, `${long ? 'Bought' : 'Sold'} ${money(usd)} of ${r.n} at ${lev}×`, { chainId: 42161 });
     log(`Order sent. ${VENUES[r.v].name}'s keeper fills it at the oracle price in a few seconds.`, 'ok');
     setTimeout(
       () =>
@@ -725,6 +761,7 @@ async function poolClose(p) {
   renderPerps();
   try {
     await (p.v === 'gmx' ? gmxClose(p, { slip: pp.pslip }) : gnsClose(p));
+    acted(VENUES[p.v].name, `Closed the ${p.n} ${p.long ? 'long' : 'short'}`, { chainId: 42161 });
     log(`Close sent. The keeper settles it in a few seconds; USDC comes back to your wallet.`, 'ok');
     setTimeout(
       () =>
@@ -1017,7 +1054,7 @@ function ensureChart() {
       fontSize: 12,
     },
     grid: { vertLines: { visible: false }, horzLines: { color: chartColors().grid } },
-    rightPriceScale: { borderVisible: false },
+    rightPriceScale: { borderVisible: false, entireTextOnly: true },
     crosshair: { mode: 0 },
     timeScale: {
       borderVisible: false,
@@ -1030,8 +1067,11 @@ function ensureChart() {
         ),
     },
     localization: {
+      // Zooming out can reach below zero, where there are no prices.
       priceFormatter: (x) =>
-        x.toLocaleString('en-US', { minimumFractionDigits: chartDec, maximumFractionDigits: chartDec }),
+        x < 0
+          ? ''
+          : x.toLocaleString('en-US', { minimumFractionDigits: chartDec, maximumFractionDigits: chartDec }),
       timeFormatter: (t) =>
         localT(t).toLocaleString(undefined, {
           month: 'short',
@@ -1090,6 +1130,17 @@ function renderLines(order = []) {
   const r = selRow();
   if (!tools || !r) return;
   const held = isHl(r) && hlPositions().find((p) => p.coin === r.id);
+  // An example size must not squeeze the candles. Once someone sets a size or leverage, its lines belong in view.
+  const keep = !!held || sizeTouched || levTouched;
+  const line = (x) => {
+    if (x.title !== 'Liquidation') return { ...x, keep };
+    const off = x.price / (sizePx() || x.price) - 1;
+    return {
+      ...x,
+      keep,
+      away: `Liquidation $${fmtPx(x.price)}, ${Math.round(Math.abs(off) * 100)}% ${off < 0 ? 'lower' : 'higher'}`,
+    };
+  };
   const lines = held
     ? [
         {
@@ -1100,11 +1151,14 @@ function renderLines(order = []) {
         ...(held.liquidationPx ? [{ price: +held.liquidationPx, title: 'Liquidation', bad: true }] : []),
       ]
     : [];
-  tools.setLines([...lines, ...order.filter((x) => x.price > 0 && !(held && x.title === 'Liquidation'))]);
+  tools.setLines(
+    [...lines, ...order.filter((x) => x.price > 0 && !(held && x.title === 'Liquidation'))].map(line),
+  );
 }
 // The chart is made again in the other colours.
 themeStore.subscribe(() => {
   if (!tv) return;
+  tools?.stop();
   tv.remove();
   tv = tvC = tvV = tools = null;
   pp.chartFor = null;
@@ -1271,7 +1325,7 @@ const WHY = {
 // Every venue with this asset, cheapest first for the chosen side and size.
 function renderVenueCosts(r) {
   // Fees are a share of the size, so an example size shows them before one is entered.
-  const size = +$('ppSz').value || 1000,
+  const size = sizeUsd() || 1000,
     long = pp.side === 'long';
   const ranked = rankVenues(sibs(r), long, size, venueFees());
   const mine = ranked.filter((x) => canTrade(x.row)),
@@ -1400,23 +1454,58 @@ function putIn(usd) {
   $('ppMargin').textContent = text;
   $('ppIn').classList.toggle('long', text.length > 8);
 }
-const cents = (n) => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const cents = (n) =>
+  n > 0 && n < 0.005
+    ? 'Under $0.01'
+    : '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 // A connected account can trade without a wallet prompt, so an example size must never be left in the box.
-let sizeTouched = false,
-  sizeOwner = null;
+let levTouched = false,
+  sizeTouched = false,
+  sizeOwner; // whose size is in the box: an address, null without a wallet, undefined before the first look
 // The big figure is drawn by React, so it has to hear about every change made here.
 function writeSize(value, touched) {
   $('ppSz').value = value;
   $('ppSz').dispatchEvent(new Event('input', { bubbles: true }));
   sizeTouched = touched;
 }
+// The market the size was last read for.
+let sized = null;
+const sameCoin = (was, r) => was.n === r.n && Math.abs(sizePx() / was.px - 1) < 0.05;
+function sizeUnit(r) {
+  const coin = pp.unit === 'coin',
+    usd = sizeUsd(),
+    name = $('ppUnit').lastElementChild;
+  if (name.textContent !== r.n) name.textContent = r.n;
+  press('#ppUnit', (b) => b.dataset.v === pp.unit);
+  $('ppSz').setAttribute('aria-label', 'Position size in ' + (coin ? r.n : 'US dollars'));
+  const other = coin
+    ? usd && cents(usd)
+    : coinsFor(usd) && coinsFor(usd).toLocaleString('en-US', { maximumFractionDigits: 8 }) + ' ' + r.n;
+  $('ppEqv').textContent = other || '';
+}
+// The slider, and the figure under it that can be typed.
+function showLeverage(min, max, step) {
+  Object.assign($('ppLev'), { min, max, step, value: pp.lev });
+  const typed = $('ppLevX');
+  if (document.activeElement !== typed) typed.value = String(+pp.lev.toFixed(2));
+  $('ppLevMax').textContent = 'Max ' + max + '×';
+}
 function renderTicket() {
   const r = selRow();
   if (!r) return;
-  if (!sizeTouched && sizeOwner !== terminalState.account) {
+  if (!sizeTouched && sizeOwner !== terminalState.account && sizePx() > 0) {
     sizeOwner = terminalState.account;
-    return writeSize(sizeOwner ? '' : '5000', false);
+    return writeSize(sizeOwner ? '' : inUnit(5000), false);
   }
+  // Another market: the same dollars, not the same number of another coin.
+  const here = r.v + ':' + r.id;
+  if (sized && sized.at !== here && pp.unit === 'coin' && sizePx() > 0 && !sameCoin(sized, r)) {
+    const { usd } = sized;
+    sized = null;
+    if (usd > 0) return writeSize(inUnit(usd), sizeTouched);
+  }
+  if (sizePx() > 0) sized = { at: here, n: r.n, px: sizePx(), usd: sizeUsd() };
+  sizeUnit(r);
   const trade = canTrade(r);
   $('ppExt').hidden = trade;
   $('ppTicket').hidden = !trade;
@@ -1430,7 +1519,7 @@ function renderTicket() {
           ['75%', 0.75],
           ['Max', 1],
         ].map(([t, v]) => [t, 'p', v])
-      : [1000, 5000, 10000].map((v) => [v.toLocaleString('en-US'), 'usd', v])
+      : [1000, 5000, 10000].map((v) => [(pp.unit === 'coin' ? '$' : '') + v.toLocaleString('en-US'), 'usd', v])
   )
     .map(([t, k, v]) => `<button type="button" class="text" data-${k}="${v}">${t}</button>`)
     .join('');
@@ -1438,13 +1527,9 @@ function renderTicket() {
   const m = market(r.id);
   if (!m) return;
   const dex = m.dex || '';
-  const lev = $('ppLev');
-  lev.min = 1;
-  lev.max = m.maxLeverage;
-  pp.lev = Math.max(1, Math.min(pp.lev, m.maxLeverage));
-  lev.value = pp.lev;
-  $('ppLevX').textContent = pp.lev + '×';
-  $('ppLevMax').textContent = 'Max ' + lev.max + '×';
+  // Hyperliquid only knows whole numbers.
+  pp.lev = Math.max(1, Math.min(Math.round(pp.lev), m.maxLeverage));
+  showLeverage(1, m.maxLeverage, 1);
   press('#ppType', (b) => b.dataset.v === pp.type);
   $('ppType').hidden = false;
   $('ppPxF').hidden = pp.type !== 'limit';
@@ -1458,7 +1543,7 @@ function renderTicket() {
   $('ppAvailL').textContent = 'You have';
   $('ppAvail').textContent = amount(terminalState.account ? avail : 0) + ' USDC';
   $('ppAddFunds').hidden = !terminalState.account;
-  const usd = +$('ppSz').value || 0,
+  const usd = sizeUsd(),
     mid = midOf(m),
     px = pp.type === 'limit' ? +$('ppPx').value || mid : mid,
     long = pp.side === 'long';
@@ -1488,21 +1573,27 @@ function renderTicket() {
     noFunds = owner && pp.st && hlEquity() === 0,
     short = owner && !$('ppReduce').checked && usd / pp.lev > avail + 1e-9,
     need = Math.ceil(usd / pp.lev - avail + 1),
-    move = short && separate && main >= need;
+    move = short && separate && main >= need,
+    // Money comes first, before anything has to be signed.
+    lacks = short && !move && pp.st;
   const crosses = pp.type === 'limit' && usd > 0 && (long ? px > mid * 1.001 : px < mid * 0.999);
   if (move) $('ppMvAmt').value = need;
-  go.disabled = terminalState.busy || (ready() && !noFunds && (usd < 10 || (short && !move)));
+  go.disabled = terminalState.busy || (!!owner && !noFunds && (lacks || (usd > 0 || ready() ? usd < 10 : false)));
   go.textContent = terminalState.busy
     ? 'Working'
     : !owner
       ? 'Connect wallet'
       : noFunds
         ? 'Add USDC'
-        : !ready()
-          ? 'Enable trading'
-          : move
-            ? `Move ${need} USDC to ${dex}`
-            : `${long ? 'Buy / Long' : 'Sell / Short'} ${r.n}`;
+        : lacks
+          ? 'Not enough USDC'
+          : usd > 0 && usd < 10
+            ? 'The minimum is $10'
+            : !ready()
+              ? 'Enable trading'
+              : move
+                ? `Move ${need} USDC to ${dex}`
+                : `${long ? 'Buy / Long' : 'Sell / Short'} ${r.n}`;
   go.onclick = !owner
     ? connect
     : noFunds
@@ -1516,14 +1607,14 @@ function renderTicket() {
     ? ''
     : noFunds
       ? 'Trades use USDC in your Hyperliquid account.'
-      : !ready()
-        ? 'First trade needs one extra signature. Vess can then place orders, never withdraw.'
-        : move
-          ? `${dex} markets keep their own USDC. Moving it is free.`
-          : short
-            ? 'Not enough USDC.'
-            : usd > 0 && usd < 10
-              ? 'Minimum is $10.'
+      : lacks
+        ? `This needs ${money(usd / pp.lev)} in your Hyperliquid account.`
+        : usd > 0 && usd < 10
+          ? ''
+          : !ready()
+            ? 'First trade needs one extra signature. Vess can then place orders, never withdraw.'
+            : move
+              ? `${dex} markets keep their own USDC. Moving it is free.`
               : crosses
                 ? 'This would fill right away.'
                 : '';
@@ -1539,18 +1630,15 @@ function renderPoolTicket(r) {
     maxLev = r.lev,
     long = pp.side === 'long',
     owner = terminalState.account;
-  const lev = $('ppLev');
-  lev.min = Math.ceil(minLev);
-  lev.max = maxLev;
-  pp.lev = Math.max(Math.ceil(minLev), Math.min(pp.lev, maxLev));
-  lev.value = pp.lev;
-  $('ppLevX').textContent = pp.lev + '×';
-  $('ppLevMax').textContent = 'Max ' + lev.max + '×';
+  const least = Math.ceil(minLev * 10) / 10;
+  pp.lev = Math.max(least, Math.min(pp.lev, maxLev));
+  showLeverage(least, maxLev, 0.1);
   $('ppType').hidden = $('ppPxF').hidden = $('ppReduceW').hidden = $('ppMvBack').hidden = true;
   $('ppSlipF').hidden = false;
-  $('ppSlip').value = String(pp.pslip);
+  // Writing to an open menu closes it.
+  if ($('ppSlip').value !== String(pp.pslip)) $('ppSlip').value = String(pp.pslip);
   const bal = pp.pool.usdc,
-    usd = +$('ppSz').value || 0,
+    usd = sizeUsd(),
     col = usd / pp.lev;
   $('ppAvailL').textContent = 'On Arbitrum you have';
   if (owner && bal == null) showLoading($('ppAvail'), bone('4em'));
@@ -1575,14 +1663,20 @@ function renderPoolTicket(r) {
     ? 'Confirm in your wallet'
     : !owner
       ? 'Connect wallet'
-      : `${long ? 'Buy / Long' : 'Sell / Short'} ${r.n}`;
+      : noBal
+        ? 'Not enough USDC'
+        : tooSmall
+          ? `The minimum is ${money(p.minPos)}`
+          : `${long ? 'Buy / Long' : 'Sell / Short'} ${r.n}`;
   go.onclick = !owner ? connect : poolOrder;
   $('ppFine').textContent = tooSmall
-    ? `Minimum is ${money(p.minPos)}.`
+    ? owner
+      ? ''
+      : `The minimum is ${money(p.minPos)}.`
     : roomOut
       ? `The pool has room for ${fmtUsd(long ? p.liqL : p.liqS)}.`
       : owner && noBal
-        ? 'Not enough USDC on Arbitrum.'
+        ? `This needs ${money(col)} on Arbitrum.`
         : r.v === 'gmx'
           ? 'Fills in a few seconds. GMX also takes about 0.0002 ETH for gas and refunds what is left.'
           : 'Fills in a few seconds.';
@@ -1591,7 +1685,7 @@ function renderPoolTicket(r) {
 function renderExtTicket(r) {
   const V = VENUES[r.v],
     long = pp.side === 'long',
-    rec = recommend(sibs(r).filter(canTrade), long, +$('ppSz').value, venueFees());
+    rec = recommend(sibs(r).filter(canTrade), long, sizeUsd(), venueFees());
   $('ppExt').innerHTML = `<p>${esc(V.name)} is view only in Vess.</p>
     ${rec ? `<button type="button" class="go" id="ppExtRec">Trade on ${esc(venueName(rec.row))}</button>` : ''}
     <a class="text" href="${esc(V.url(r))}" target="_blank" rel="noopener">Open ${esc(r.n)} on ${esc(V.name)}</a>`;
@@ -1602,7 +1696,7 @@ function renderExtTicket(r) {
 // Prices tick every second, so cells are updated in place. The open form has a row of its own and is never redrawn.
 const manageRow = document.createElement('tr'),
   manageHost = document.createElement('td');
-manageHost.colSpan = 8;
+manageHost.colSpan = 7;
 manageRow.className = 'manage-row';
 manageRow.append(manageHost);
 // What a list shows until it is there.
@@ -1678,14 +1772,20 @@ function renderPositions2() {
       ? `<small>${[tp && 'Profit at ' + price(tp), sl && 'Stop at ' + price(sl)].filter(Boolean).join('<br>')}</small>`
       : '';
   const coin = (c) => (c.includes(':') ? [c.split(':')[1], c.split(':')[0]] : [c, '']);
-  const name = (n, small, id) =>
-    `<span class="with-icon">${marketIcon(esc(n), id ? [{ v: 'hl', id }] : aggRows().filter((x) => x.n === n))}<span><b>${esc(n)}</b><small>${esc(small)}</small></span></span>`;
+  // The name opens that market above, where its price and chart are.
+  const name = (n, small, id, v = 'hl') => {
+    const seen = id ? rowOf(v, id) : aggRows().find((x) => x.v === v && x.n === n),
+      text = `${marketIcon(esc(n), id ? [{ v: 'hl', id }] : aggRows().filter((x) => x.n === n))}<span><b>${esc(n)}</b><small>${esc(small)}</small></span>`;
+    return seen
+      ? `<button type="button" class="with-icon t-see" data-see="${esc(seen.v)}" data-id="${esc(String(seen.id))}">${text}</button>`
+      : `<span class="with-icon">${text}</span>`;
+  };
   const off = (locked) => (terminalState.busy || locked ? 'disabled' : '');
   let head,
     rows = [],
     none;
   if (pp.tab === 'pos') {
-    head = ['Market', 'Size', 'Entry', 'Mark', 'Liq. price', 'Margin', 'Profit', ''];
+    head = ['Market', 'Size', 'Entry', 'Liq. price', 'Margin', 'Profit', ''];
     rows = [
       ...pos.map((p, i) => {
         const [n, dex] = coin(p.coin);
@@ -1693,7 +1793,6 @@ function renderPositions2() {
           name(n, `${+p.szi > 0 ? 'Long' : 'Short'} ${p.leverage.value}×, ${on('hl', dex)}`, p.coin),
           esc(p.szi.replace('-', '')) + ' ' + esc(n),
           price(+p.entryPx),
-          price(+(market(p.coin)?.markPx || 0)),
           price(+p.liquidationPx) + exitsText(exitsOf(p.coin)),
           money(+p.marginUsed),
           gain(+p.unrealizedPnl, +p.returnOnEquity),
@@ -1701,10 +1800,14 @@ function renderPositions2() {
         ];
       }),
       ...pools.map((p, i) => [
-        name(p.n, `${p.long ? 'Long' : 'Short'}${p.lev ? ' ' + p.lev.toFixed(1) + '×' : ''}, ${on(p.v)}`),
+        name(
+          p.n,
+          `${p.long ? 'Long' : 'Short'}${p.lev ? ' ' + p.lev.toFixed(1) + '×' : ''}, ${on(p.v)}`,
+          null,
+          p.v,
+        ),
         money(p.size),
         price(p.entry),
-        price(p.px),
         '—',
         p.col != null ? money(p.col) + (p.colSym && p.colSym !== 'USDC' ? ' ' + esc(p.colSym) : '') : '—',
         gain(p.pnl),
@@ -1728,7 +1831,7 @@ function renderPositions2() {
         ];
       }),
       ...pend.map((o) => [
-        name(o.n, `${o.open ? 'Open' : 'Close'} ${o.long ? 'long' : 'short'}, ${on(o.v)}`),
+        name(o.n, `${o.open ? 'Open' : 'Close'} ${o.long ? 'long' : 'short'}, ${on(o.v)}`, null, o.v),
         money(o.size),
         'Market',
         '—',
@@ -1800,6 +1903,14 @@ function renderPositions2() {
     pp.managing = pp.managing === pos[i].coin ? null : pos[i].coin;
     renderPositions2();
   });
+  document.querySelectorAll('#ppRows [data-see]').forEach((b) => {
+    b.onclick = () => {
+      const row = rowOf(b.dataset.see, b.dataset.id);
+      if (!row) return;
+      pickRow(row);
+      scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    };
+  });
   bind('cl', (i) => poolClose(pools[i]));
   bind('co', (i) => {
     const order = pp.orders[i];
@@ -1822,7 +1933,7 @@ function pickList() {
     query = P.q.trim().toUpperCase(),
     long = pp.side === 'long';
   const q = ['SP500', 'S&P500', 'S&P 500'].includes(query) ? 'US500' : query;
-  const size = +$('ppSz').value,
+  const size = sizeUsd(),
     fees = venueFees();
   let rows = aggRows();
   if (P.kind === 'fav') rows = rows.filter((r) => pp.favs.has(r.s));
@@ -2091,6 +2202,26 @@ $('ppMid').onclick = () => {
 };
 $('ppLev').oninput = (e) => {
   pp.lev = +e.target.value;
+  levTouched = true;
+  renderTicket();
+};
+$('ppLevX').oninput = (e) => {
+  const text = e.target.value.replace(',', '.').replace(/[^\d.]/g, ''),
+    { min, max, step } = $('ppLev');
+  if (text !== e.target.value) e.target.value = text;
+  const whole = +step === 1,
+    wanted = whole ? Math.floor(+text) : Math.round(+text * 100) / 100;
+  $('ppLevNote').textContent =
+    +text > +max ? `${max}× is the most here` : whole && +text % 1 ? 'Hyperliquid takes whole numbers' : '';
+  if (!(wanted >= +min)) return;
+  pp.lev = Math.min(wanted, +max);
+  levTouched = true;
+  renderTicket();
+};
+$('ppLevX').onfocus = (e) => e.target.select();
+$('ppLevX').onkeydown = (e) => e.key === 'Enter' && e.target.blur();
+$('ppLevX').onblur = () => {
+  $('ppLevNote').textContent = '';
   renderTicket();
 };
 function sizeChanged() {
@@ -2098,6 +2229,21 @@ function sizeChanged() {
   if (row) renderVenueCosts(row);
   renderTicket();
 }
+// Dollars or the asset. What is typed keeps its worth, and going back without an edit gives the same figure again.
+let turned = null;
+$('ppUnit').onclick = (e) => {
+  const unit = e.target.closest('button')?.dataset.v;
+  if (!unit || unit === pp.unit) return;
+  const typed = $('ppSz').value,
+    usd = sizeUsd(),
+    back = turned && turned.to === typed && turned.at === sized?.at ? turned.from : null;
+  pp.unit = unit;
+  store('pp-unit', pp.unit);
+  const next = !typed ? '' : (back ?? (pp.unit === 'coin' ? coinsFor(usd) || '' : Math.round(usd * 100) / 100));
+  turned = { from: typed, to: String(next), at: sized?.at };
+  writeSize(next, sizeTouched);
+  sizeChanged();
+};
 $('ppSz').oninput = () => {
   sizeTouched = $('ppSz').value !== '';
   sizeChanged();
@@ -2107,7 +2253,9 @@ const maxNow = () => (isPool(selRow()) ? pp.pool.usdc || 0 : hlAvail(curDex()));
 $('ppQuick').onclick = (e) => {
   const b = e.target.closest('button');
   if (!b) return;
-  writeSize(b.dataset.usd || Math.floor(maxNow() * pp.lev * +b.dataset.p), true);
+  const usd = +b.dataset.usd || maxNow() * pp.lev * +b.dataset.p;
+  // In the asset, a little less than everything, so the next small price move still leaves it affordable.
+  writeSize(pp.unit === 'coin' ? inUnit(+b.dataset.p === 1 ? usd * 0.995 : usd) : Math.floor(usd), true);
   sizeChanged();
 };
 $('ppAddFunds').onclick = () => {

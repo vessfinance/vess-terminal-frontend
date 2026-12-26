@@ -25,7 +25,7 @@ export default function Options({ view, hash, actions }) {
           ['#options/calls', 'Covered call', 'Earn on coins you hold', want === 'call'],
           ['#options/puts', 'Cash-secured put', 'Earn on dollars you hold', want === 'put'],
         ].map(([href, title, small, on]) => (
-          <a key={href} href={href} aria-current={on ? 'page' : undefined}>
+          <a key={href} href={href} data-word={title} aria-current={on ? 'page' : undefined}>
             {title}
             <small>{small}</small>
           </a>

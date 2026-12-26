@@ -262,7 +262,7 @@ async function gmxPositions(me, all, priceOf) {
   const w = raw.slice(2).match(/.{64}/g) || [],
     n = Number(BigInt('0x' + (w[1] || '0'))),
     per = n ? (w.length - 2) / n : 0;
-  if (w.length < 2 || !Number.isInteger(per) || (n && per < 7)) throw Error('Incomplete GMX response');
+  if (w.length < 2 || !Number.isInteger(per) || (n && per < 7)) throw Error('GMX sent an incomplete answer');
   const pos = Array.from({ length: n }, (_, i) => w.slice(2 + i * per, 2 + (i + 1) * per))
     .map((x) => {
       const addr = (k) => ethers.getAddress('0x' + x[k].slice(24)),

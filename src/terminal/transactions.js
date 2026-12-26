@@ -10,8 +10,8 @@ import { deadline, userError, timing, reviewAction } from './runtime.js';
 async function checkWallet(plan) {
   plan.signal?.throwIfAborted();
   if (plan.delegated && !(await deadline(delegated(plan), 4000, 'Cannot verify wallet delegation.')))
-    throw Error('Wallet delegation changed. Review the action again.');
-  if (plan.expiresAt && Date.now() >= plan.expiresAt) throw Error('The quote expired. Request a fresh quote.');
+    throw Error('Something changed in your wallet. Check it again.');
+  if (plan.expiresAt && Date.now() >= plan.expiresAt) throw Error('That took a while. Check the price again.');
   const provider = walletProvider();
   const [chain, accounts] = await Promise.all([
     provider.request({ method: 'eth_chainId' }),
@@ -25,11 +25,11 @@ async function checkWallet(plan) {
     !accounts.some((a) => same(a, plan.owner)) ||
     Number(chain) !== plan.chain
   ) {
-    throw Error('Wallet or network changed. Check the account and network before continuing.');
+    throw Error('The account or network changed in your wallet. Try again.');
   }
 }
 async function openBatch(chainId, signer) {
-  if (terminalState.batch) throw Error('Finish the previous action first.');
+  if (terminalState.batch) throw Error('Finish what is open in your wallet first.');
   const plan = {
     chain: FORK && Number(chainId) === 1 ? FORK : Number(chainId),
     owner: terminalState.account,
@@ -39,9 +39,9 @@ async function openBatch(chainId, signer) {
     calls: [],
   };
   if (!plan.owner || !same(await signer.getAddress(), plan.owner))
-    throw Error('Wallet changed. Review the action again.');
+    throw Error('The wallet changed. Check it again.');
   await prepareBatch(plan);
-  if (terminalState.batch) throw Error('Finish the previous action first.');
+  if (terminalState.batch) throw Error('Finish what is open in your wallet first.');
   terminalState.batch = plan;
 }
 
@@ -81,13 +81,13 @@ async function flushBatch(what, plan) {
     if (
       !plan.reviewedSteps &&
       !(await reviewAction(
-        'Separate transactions required',
-        'This wallet cannot bundle these steps on this network. Earlier steps can remain confirmed if you stop.\n\n' +
-          calls.map((c) => c.label).join(' → '),
+        calls.length + ' steps to confirm',
+        'Your wallet asks for each step on its own. If you stop halfway, the steps before that stay done.\n\n' +
+          calls.map((c, i) => i + 1 + '. ' + c.label).join('\n'),
         'Continue with ' + calls.length + ' transactions',
       ))
     )
-      throw Error('Action cancelled.');
+      throw Error('Cancelled.');
     const confirmed = [];
     let hash;
     for (const { label, s, tx } of calls) {
@@ -99,13 +99,13 @@ async function flushBatch(what, plan) {
         if (confirmed.length === 1 && plan.verifyDeployment) await plan.verifyDeployment();
       } catch (error) {
         const recovery = confirmed.includes('Supply collateral')
-          ? 'Collateral is supplied. Check My loans to withdraw it.'
-          : 'Check your wallet and positions before retrying.';
+          ? 'What you locked is safe. You can take it out under Your loans.'
+          : 'Check your wallet before you try again.';
         throw Error(
           step +
             ' stopped. ' +
             userError(error) +
-            (confirmed.length ? ' Confirmed: ' + confirmed.join(', ') + '. ' + recovery : ''),
+            (confirmed.length ? ' Done so far: ' + confirmed.join(', ') + '. ' + recovery : ''),
         );
       }
     }
@@ -119,25 +119,17 @@ async function flushBatch(what, plan) {
       try {
         rpc = bundler(url, chain);
         prepared = await prepareOperation(plan, tx, rpc);
-      } catch {
-        log('Bundler preflight unavailable. Using one direct wallet transaction.');
-      }
+      } catch {}
     }
     const steps = calls
       .map(
-        ({ label, tx }) =>
-          label + ' · ' + tx.to + (tx.value ? ' · ' + ethers.formatEther(tx.value) + ' native' : ''),
+        ({ label, tx }, i) =>
+          i + 1 + '. ' + label + (tx.value ? ', ' + ethers.formatEther(tx.value) + ' ETH' : '') + '\n' + tx.to,
       )
       .join('\n');
-    const fee = prepared ? '\nMaximum gas cost: ' + ethers.formatEther(prepared.maxCost) + ' native' : '';
-    if (
-      !(await reviewAction(
-        what + ' · one ' + (prepared ? 'ERC-4337 operation' : 'wallet transaction'),
-        'Chain ' + chain + ' · ' + owner + '\n\n' + steps + fee,
-        'Continue to wallet',
-      ))
-    )
-      throw Error('Action cancelled.');
+    const fee = prepared ? '\n\nNetwork fee, at most: ' + ethers.formatEther(prepared.maxCost) + ' ETH' : '';
+    if (!(await reviewAction(what, 'All in one confirmation.\n\n' + steps + fee, 'Continue to wallet')))
+      throw Error('Cancelled.');
     if (!prepared) return sendTx(what, calls[0].s, tx, plan);
     const hash = await sendOperation(plan, prepared, rpc, checkWallet, timing.status);
     recordTransaction(revision, what, hash);
@@ -152,7 +144,7 @@ async function flushBatch(what, plan) {
       'Continue to wallet',
     ))
   )
-    throw Error('Action cancelled.');
+    throw Error('Cancelled.');
   await checkWallet(plan);
   log(what + ' · ' + calls.map((c) => c.label).join(' → ') + '. Confirm once in your wallet…');
   const result = await provider.request({

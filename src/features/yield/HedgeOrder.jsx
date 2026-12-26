@@ -133,8 +133,8 @@ export function HedgeOrder({ row, owner, terminal, usd, stale, closing, onDone }
     go = () => run('ask');
     off = !matching;
   } else if (!account) {
-    text = 'You need margin on Derive before you can open this.';
-    label = 'Add margin';
+    text = 'This opens on Derive, and you have no USDC there yet.';
+    label = 'Add USDC';
     go = () => run('fund');
   } else if (conflict) {
     text = `This Derive account already holds ${asset}. Pick another account.`;
@@ -204,9 +204,10 @@ export function HedgeOrder({ row, owner, terminal, usd, stale, closing, onDone }
             </button>
           ) : (
             account &&
-            !closing && (
+            !closing &&
+            label !== 'Add USDC' && (
               <button type="button" className="text" disabled={!!busy} onClick={() => run('fund')}>
-                Add margin
+                Add USDC
               </button>
             )
           )}

@@ -15,9 +15,10 @@ import {
   setAmount,
   Slider,
 } from '../../components/ui.jsx';
-import Need, { needAction } from '../../components/Need.jsx';
+import Need, { blocked, needAction } from '../../components/Need.jsx';
 import Picker from '../../components/Picker.jsx';
-import { choices, short, useStore, worth } from './common.js';
+import { chosenFor, choices, short, tooSmall, useStore, worth } from './common.js';
+import { Choices } from './Term.jsx';
 import Empty from './Empty.jsx';
 import Markets from './Markets.jsx';
 
@@ -32,25 +33,64 @@ const EXAMPLES = {
 };
 const coin = assetOf;
 
-function why(s, pt) {
+// What this position is, in one sentence.
+function idea(s, pt) {
+  const loan = coin(s.asset),
+    until = pt ? ', which pays a fixed rate until ' + s.until : '';
+  if (s.bet)
+    return (
+      'You borrow ' +
+      loan +
+      ' to hold more ' +
+      s.collateral +
+      ', so every move of its price counts ' +
+      times(s.L) +
+      '.'
+    );
+  const name = pt ? s.routes.find((m) => m.selected)?.name || 'of it' : s.collateral;
+  return (
+    'You borrow ' +
+    loan +
+    ' to hold more ' +
+    name +
+    until +
+    '. ' +
+    (s.next.netApy < 0 ? 'Today the loan costs more than it pays.' : 'It pays more than the loan costs.')
+  );
+}
+function why(s) {
   if (s.failed) return 'Pendle rates are unavailable right now. Retrying.';
   if (!s.selected) return 'No market fits right now.';
   if (s.adding) return 'You have a position here. This adds to it.';
-  if (s.amount > 0 && s.next.netApy < 0)
-    return pt || s.next.pair
-      ? 'The loan costs more than this pays today.'
-      : s.collateral + ' earns less than the loan costs, so this only pays off if it rises.';
-  if (s.picked) return 'You picked this one.';
-  return pt
-    ? 'A deep market with time left to run, so it is easier to leave.'
-    : s.routes[0]?.selected
-      ? 'The best net APY at this leverage.'
-      : 'Plenty left to borrow, so it is easier to leave.';
+  if (s.picked) return '';
+  if (s.stays)
+    return (
+      (s.bet ? 'The cheapest on ' : 'The best on ') +
+      s.chain +
+      ', where your ' +
+      s.unit +
+      ' already is.' +
+      (s.better
+        ? ' ' +
+          s.better.name +
+          ' on ' +
+          s.better.chain +
+          ' earns ' +
+          money(s.better.usd) +
+          ' more in a year, after fees.'
+        : '')
+    );
+  if (s.bet) return 'The cheapest that holds ' + s.collateral + ' itself, for this amount.';
+  const mine = s.routes.find((m) => m.selected),
+    passed = s.routes.filter((m) => mine && m.net > mine.net).map((m) => m.room ?? Infinity);
+  return chosenFor('best', passed, s.borrows, 25_000);
 }
 const falls = (x) => Math.max(0, Math.round((x || 0) * 100)) + '%';
 function footnote(s, pt) {
   if (!s.selected) return '';
   if (s.error) return s.error;
+  if (!s.bet && s.amount > 0 && s.keeps?.keeps < 0 && !s.need?.short && s.next.netApy > 0)
+    return tooSmall(s.keeps, s.amountUsd / s.amount, s.unit, pt && s.days < 365 ? 'by then' : 'in a year');
   if (s.swaps && !s.need) return 'Your ' + s.unit + ' is swapped to ' + s.collateral + ' first. ' + falling(s, pt);
   return falling(s, pt);
 }
@@ -119,11 +159,21 @@ export default function Multiply({ view, kind, actions }) {
     location.hash = m.kind === 'pt' ? '#pt' : '#leverage';
   };
   // What this asset can do by itself, or every market there is.
-  const kinds = (s.loans?.length > 1 ? s.loans : [s.loans?.[0] || 'one']).map((k) => [
-    k,
-    s.loans?.length > 1 ? (k === 'USD' ? 'Bet on the price' : 'Earn the yield') : 'For ' + s.unit,
-  ]);
-  const every = s.loan === 'all';
+  const every = s.loan === 'all',
+    kinds = s.loans?.length > 1 ? ['same', 'USD'] : [s.loans?.[0] || 'one'],
+    active = s.loan || kinds[0],
+    yields = (net) => (net == null ? '' : signed(net) + ' a year');
+  const goals = [
+    ...kinds.map((k) => ({
+      key: k,
+      label: (k === 'USD' ? 'Long ' : 'Earn on ') + s.unit,
+      detail:
+        k === 'USD'
+          ? times(Math.min(s.L, s.max)) + ' its price'
+          : yields(active === k ? s.next?.netApy : s.nets?.same),
+    })),
+    { key: 'all', label: 'All assets', detail: s.nets?.all == null ? '' : 'Up to ' + pct(s.nets.all) },
+  ];
   const show = (value) => {
     if (value !== 'all' && !pt && actions.pt.takes(s.unit)) {
       actions.pt.select(null, { unit: s.unit, L: s.L, amount: s.amount });
@@ -143,12 +193,16 @@ export default function Multiply({ view, kind, actions }) {
       pct(m.pays),
       pct(m.costs) + ' in ' + coin(m.asset),
       fmtUsd(m.room),
-      m.net < 0 ? <span className="caution">{signed(m.net)}</span> : signed(m.net),
+      m.net < 0 && !s.bet ? <span className="caution">{signed(m.net)}</span> : signed(m.net),
     ],
     onClick: () => pick(m),
     'aria-label': 'Choose ' + m.name + ', ' + m.detail,
   }));
-  const yearly = r ? Math.max(0, s.next.equity) * s.next.netApy : 0;
+  const yearly = r ? Math.max(0, s.next.equity) * s.next.netApy : 0,
+    // A long is about the price, so that is what it shows. What it costs to hold is the line below.
+    bet = !!(r && s.bet),
+    move = bet ? s.value * 0.1 : 0,
+    small = Math.abs(bet ? move : yearly) < 10 && (bet ? move : yearly) !== 0;
   const need = owner && s.amount > 0 && s.need;
   return (
     <div hidden={view !== kind} id={pt ? 'ptPage' : 'levPage'}>
@@ -173,7 +227,7 @@ export default function Multiply({ view, kind, actions }) {
             {owner && s.held != null ? (
               <>
                 <span>
-                  You have {short(s.held)} {s.unit} on {s.chain}
+                  {s.held > 0 ? 'You have ' + short(s.held) + ' ' + s.unit : 'You have no ' + s.unit + ' yet'}
                 </span>
                 {s.most > 0 && (
                   <button type="button" className="text" onClick={() => setAmount(id, s.most)}>
@@ -190,24 +244,41 @@ export default function Multiply({ view, kind, actions }) {
           </div>
         </div>
         <div>
-          <span className="caption">{yearly < 0 ? 'It costs you' : 'You can earn'}</span>
-          <Result loading={waiting} bad={yearly < 0} unit={<span className="unit-text">a year</span>}>
-            {Math.abs(yearly) < 10 && yearly ? money(Math.abs(yearly)) : dollars(yearly)}
+          <span className="caption">
+            {bet ? 'If ' + s.collateral + ' rises 10%' : yearly < 0 ? 'It costs you' : 'You can earn'}
+          </span>
+          <Result
+            loading={waiting}
+            bad={!bet && yearly < 0}
+            unit={<span className="unit-text">{bet ? 'gained' : 'a year'}</span>}
+          >
+            {(small ? money : dollars)(Math.abs(bet ? move : yearly))}
           </Result>
           <div className="under">
             <span>
               {waiting ? (
                 <Bone w="7em" />
-              ) : r ? (
-                signed(s.next.netApy) + ' net APY' + (s.adding ? ' on all of it' : '')
-              ) : (
+              ) : !r ? (
                 ' '
+              ) : bet ? (
+                (yearly < 0 ? 'Holding it costs ' : 'Holding it pays ') + worth(Math.abs(yearly)) + ' a year'
+              ) : (
+                signed(s.next.netApy) + ' net APY' + (s.adding ? ' on all of it' : '')
               )}
             </span>
           </div>
         </div>
       </div>
-      {need && <Need need={need} busy={s.busy} onBring={act.fund} onGas={actions.need.gas} />}
+      {need && (
+        <Need
+          need={need}
+          busy={s.busy}
+          max={s.most}
+          onBring={act.fund}
+          onGas={actions.need.gas}
+          onUse={(v) => setAmount(id, v)}
+        />
+      )}
       {(r || waiting) && (
         <Slider
           id={pt ? 'ptL' : 'levL'}
@@ -217,33 +288,35 @@ export default function Multiply({ view, kind, actions }) {
           min={s.min || 1}
           max={s.max || 2}
           step={0.05}
-          left={'Leverage ' + times(s.L) + (s.borrows ? ', borrowing ' + worth(s.borrows) : '')}
+          left="Leverage"
+          typed={{ value: s.L, after: s.borrows ? 'borrowing ' + worth(s.borrows) : '' }}
           right={'Max ' + times(s.max)}
           onChange={(v) => act.leverage(v)}
         />
       )}
+      {(r || waiting) && (
+        <Choices label="Your goal" items={goals} value={active} onChange={show} loading={waiting && 3}>
+          <p className="why idea">{waiting ? <Bone w="24em" /> : idea(s, pt)}</p>
+        </Choices>
+      )}
       <Markets
         id={pt ? 'ptRoute' : 'levRoute'}
-        title={every ? 'Everything you can multiply' : 'Where ' + s.unit + ' is multiplied'}
+        title={
+          every
+            ? 'Everything you can multiply'
+            : bet
+              ? 'Loans to go long ' + s.unit
+              : 'Where ' + s.unit + ' earns more'
+        }
         columns={['Asset', 'It pays', 'Loan costs', 'Borrowable', 'Net APY']}
-        tabs={
-          r && {
-            label: 'Markets',
-            value: s.loan || kinds[0][0],
-            items: [...kinds, ['all', 'Every asset']],
-            onChange: show,
-          }
-        }
-        loading={
-          waiting && { label: 'Checking every market.', icon: true, detail: true, tabs: ['5em', '5em', '4.4em'] }
-        }
-        why={why(s, pt)}
+        loading={waiting && { label: 'Checking every market.', icon: true, detail: true }}
+        why={why(s)}
         rows={rows}
         chosen={s.routes.find((m) => m.selected)?.key}
         empty=""
       />
       <div className="foot">
-        <p className={s.risky || s.error ? 'caution' : ''}>
+        <p className={s.risky || s.error || (!s.bet && s.keeps?.keeps < 0 && !s.need?.short) ? 'caution' : ''}>
           {waiting ? <Bone w="88%" /> : footnote(s, pt)}
           {pt && r && (
             <select
@@ -263,7 +336,7 @@ export default function Multiply({ view, kind, actions }) {
         <Go
           id={pt ? 'ptGo' : 'levGo'}
           busy={s.busy}
-          disabled={!r || (s.disabled && !need)}
+          disabled={!r || (s.disabled && !need) || blocked(need)}
           onClick={() => (!owner ? actions.connect() : need ? act.fund() : act.go())}
         >
           {!r
@@ -401,7 +474,8 @@ function Manage({ e, kind, act, busy }) {
           min={mode === 'roll' ? 1.1 : p.min}
           max={p.max}
           step={0.05}
-          left={'Leverage ' + times(mode === 'adjust' && L == null ? p.now.lev : lever)}
+          left="Leverage"
+          typed={{ value: mode === 'adjust' && L == null ? p.now.lev : lever }}
           right={'Max ' + times(p.max)}
           onChange={setL}
         />

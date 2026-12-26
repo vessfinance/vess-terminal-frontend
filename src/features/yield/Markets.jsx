@@ -1,7 +1,18 @@
-import { useRef, useState, lazy, Suspense } from 'react';
-import { Amount, Bone, Examples, FootBones, Result, Section } from '../../components/ui.jsx';
+import { useEffect, useRef, useState, lazy, Suspense } from 'react';
+import {
+  Amount,
+  amountText,
+  Bone,
+  Examples,
+  FootBones,
+  Result,
+  Section,
+  setAmount,
+} from '../../components/ui.jsx';
 import Picker from '../../components/Picker.jsx';
 import { dollars, shortDate } from '../../terminal/format.js';
+import { fundsStore } from '../../terminal/stores.js';
+import { useStore } from '../credit/common.js';
 import List from '../credit/Markets.jsx';
 import Term from '../credit/Term.jsx';
 import { assetKind, assetName, percent, venue } from './common.js';
@@ -52,6 +63,12 @@ export default function Markets({ feed, owner, terminal, loading, refresh, slug 
   // While an order is being signed the market stays put, also when the feed has a gap.
   const [locked, setLocked] = useState(null);
   const now = useRef(null);
+  const [read, setRead] = useState(null);
+  useStore(fundsStore);
+  useEffect(() => {
+    if (owner) import('../../terminal/yieldVaults.js').then((m) => setRead(() => m.walletUsdc));
+  }, [owner]);
+  const have = owner && read ? read() : null;
   // What suits you best comes first: the highest APY among the markets that hold up.
   const all = [...(feed?.rows || [])].sort((a, b) => rank(a) - rank(b) || b.apy - a.apy);
   const picked = all.find((r) => r.slug === slug);
@@ -90,32 +107,30 @@ export default function Markets({ feed, owner, terminal, loading, refresh, slug 
     <>
       <div className="pair">
         <div>
-          <span className="caption">You deposit, in USDC</span>
+          <span className="caption">You deposit</span>
           <Amount
             id="hedgeAmt"
             label="USDC to deposit"
             initial="10000"
             onInput={(e) => setValue(+e.target.value)}
-            unit={
-              r && (
-                <Picker
-                  id="hedgePick"
-                  label="Market"
-                  value={r.asset}
-                  options={assets.map((m) => ({
-                    value: m.asset,
-                    name: assetName(m.asset),
-                    detail: 'Ends ' + shortDate(m.expiry),
-                    figure: percent(m.apy),
-                  }))}
-                  onChange={(v) => go(assets.find((m) => m.asset === v))}
-                />
-              )
-            }
+            unit={<span className="unit-text">USDC</span>}
           />
           <div className="under">
-            <span>Examples</span>
-            <Examples id="hedgeAmt" values={[1000, 10000, 50000]} />
+            {have == null ? (
+              <>
+                <span>Examples</span>
+                <Examples id="hedgeAmt" values={[1000, 10000, 50000]} />
+              </>
+            ) : (
+              <>
+                <span>{have > 0 ? 'You have ' + amountText(have, 2) + ' USDC' : 'You have no USDC yet'}</span>
+                {have > 0 && (
+                  <button type="button" className="text" onClick={() => setAmount('hedgeAmt', have)}>
+                    Max
+                  </button>
+                )}
+              </>
+            )}
           </div>
         </div>
         <div>
@@ -188,19 +203,33 @@ export default function Markets({ feed, owner, terminal, loading, refresh, slug 
             empty="No market matches these filters."
             tabs={{ label: 'Kind of market', items: KINDS.map((k) => [k, k]), value: kind, onChange: setKind }}
             tools={
-              <select
-                className="chooser"
-                aria-label="Venue"
-                value={place}
-                onChange={(e) => setPlace(e.target.value)}
-              >
-                <option value="">All venues</option>
-                {[...new Set(all.map((m) => m.venue))].map((v) => (
-                  <option key={v} value={v}>
-                    {venue(v)}
-                  </option>
-                ))}
-              </select>
+              <>
+                <Picker
+                  id="hedgePick"
+                  label="Market"
+                  value={r.asset}
+                  options={assets.map((m) => ({
+                    value: m.asset,
+                    name: assetName(m.asset),
+                    detail: 'Ends ' + shortDate(m.expiry),
+                    figure: percent(m.apy),
+                  }))}
+                  onChange={(v) => go(assets.find((m) => m.asset === v))}
+                />
+                <select
+                  className="chooser"
+                  aria-label="Venue"
+                  value={place}
+                  onChange={(e) => setPlace(e.target.value)}
+                >
+                  <option value="">All venues</option>
+                  {[...new Set(all.map((m) => m.venue))].map((v) => (
+                    <option key={v} value={v}>
+                      {venue(v)}
+                    </option>
+                  ))}
+                </select>
+              </>
             }
           />
           <Suspense fallback={<TradeBones />}>
@@ -209,7 +238,7 @@ export default function Markets({ feed, owner, terminal, loading, refresh, slug 
               row={r}
               history={feed?.history?.[r.historyKey]}
               stale={!!feed?.stale}
-              {...{ owner, terminal, amount }}
+              {...{ owner, terminal, amount, have }}
               onFigures={setExact}
               onBusy={(busy) => setLocked(busy ? now.current : null)}
             />

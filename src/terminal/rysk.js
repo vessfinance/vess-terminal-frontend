@@ -42,11 +42,11 @@ const Rysk = (() => {
     const isPut = m.type === 'put';
     if (!chains[m.chainId] || m.expiry * 1000 <= Date.now()) throw Error('Market unavailable.');
     if (quantity <= 0n || quantity % BigInt(m.minTradeSize) || quantity > BigInt(m.maxTradeSize)) {
-      throw Error('Use a multiple of the minimum size within the displayed range.');
+      throw Error('Pick a size in steps of the smallest one.');
     }
     const divisor = isPut ? 10n ** 20n : 10n ** BigInt(18 - m.decimals);
     const value = isPut ? quantity * strike : quantity;
-    if (value <= 0n || value % divisor) throw Error('Size cannot be settled in whole collateral units.');
+    if (value <= 0n || value % divisor) throw Error('Try a slightly different size.');
     return {
       request: {
         asset: m.assetAddress,
@@ -90,7 +90,7 @@ const Rysk = (() => {
     )
       throw Error('Rysk returned an invalid or mismatched quote.');
     const validUntil = q.validUntil;
-    if (validUntil * 1000 <= Date.now()) throw Error('Quote expired. Request a new one.');
+    if (validUntil * 1000 <= Date.now()) throw Error('The quote ran out. Ask for a new one.');
     return {
       maker: q.maker,
       assetAddress: r.asset,
@@ -127,7 +127,7 @@ const Rysk = (() => {
     if (typeof gasFee !== 'string' || !/^\d{1,78}$/.test(gasFee)) throw Error('Missing Rysk gas estimate.');
     const premium = (BigInt(terms.quantity) * BigInt(terms.price)) / 10n ** 30n;
     const net = premium - BigInt(gasFee);
-    if (net <= 0n) throw Error('Gas would consume the entire premium.');
+    if (net <= 0n) throw Error('The network fee is more than you would be paid.');
     return { terms: { ...terms, gasFee }, premium, net };
   }
 
@@ -154,7 +154,7 @@ const Rysk = (() => {
         if (error) reject(error);
         else resolve(value);
       };
-      const failed = () => finish(Error('Rysk connection interrupted.'));
+      const failed = () => finish(Error('Rysk went offline for a moment.'));
       const timeout = setTimeout(failed, method === 'confirm' ? 60000 : 15000);
       const send = () => {
         try {

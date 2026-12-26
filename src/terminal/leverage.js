@@ -1,3 +1,4 @@
+import { acted } from './activity.js';
 import { ethers } from 'ethers';
 import {
   data,
@@ -24,6 +25,8 @@ import {
   assetOptions,
   ETH_GAS,
   exampleOf,
+  noDust,
+  figure,
   floorTo,
   heldIn,
   isNativeToken,
@@ -31,8 +34,9 @@ import {
   priceOf,
   spendable,
 } from './assets.js';
+import { after, choose, readGas, roomy, STEPS } from './costs.js';
 import { readFunds } from './funds.js';
-import { bring, needOf } from './need.js';
+import { bring, needOf, owned } from './need.js';
 import { dropFound, elsewhere, scanEverywhere } from './home.js';
 import { approvals, lender, opensAtOnce, pooled, targetOf } from './lenders.js';
 import { LEV, levStats, maxLeverage, planLegs, targetDebt } from './lev.js';
@@ -77,7 +81,7 @@ async function kyberFetch(url, opts) {
       if (r.status !== 429) return r.json();
     } catch {}
     if (i === 4) throw new Error('The swap service (KyberSwap) is busy. Wait ten seconds and try again.');
-    if (i === 1) log('Swap service is rate-limiting, waiting a few seconds…');
+    if (i === 1) log('The swap service is busy. Waiting a few seconds…');
     await new Promise((r) => setTimeout(r, [1000, 3000, 6000, 10000][i]));
   }
 }
@@ -177,21 +181,54 @@ const loanOf = (r) => (isPair(r) ? 'same' : 'USD');
 const marketsFor = (unit, L, every) =>
   data.loans.filter((r) => levOk(r) && (every || fitsUnit(r, unit))).sort((a, b) => netOf(b, L) - netOf(a, L));
 const every = () => lev.loan === 'all';
-const goodMarket = (r) => !(r.liquidityUsd < 2.5e5) && !levPos(r) && !levBlocked(r);
-export function levMarket() {
-  // Any asset can pay for any market on its own network.
-  const chosen = lev.key && data.loans.find((r) => mkey(r) === lev.key && levOk(r) && payIn(r, lev.unit));
-  if (chosen) return chosen;
-  const all = marketsFor(lev.unit, lev.L, every()).filter((r) => payIn(r, lev.unit));
-  const held = heldIn(all, (r) => payIn(r, lev.unit)) || {};
-  let free = all.filter((r) => goodMarket(r) && (!lev.loan || every() || loanOf(r) === lev.loan));
-  // A bet on ETH starts with ETH itself.
-  if (lev.loan === 'USD') free = [...free.filter((r) => plain(r) === lev.unit), ...free];
-  // Suggest one that is easy to leave: plenty left to borrow, and where the money already is if that pays.
-  const deep = free.filter((r) => r.liquidityUsd >= 4e6),
-    here = (list) => list.find((r) => held[r.chainId] > 0 && netOf(r, lev.L) > 0);
-  return here(deep) || here(free) || deep[0] || free[0] || all[0];
+const goodMarket = (r) => !levPos(r) && !levBlocked(r);
+const atMost = (r, L) => Math.min(L, maxLeverage(r.ltv));
+// The deposit in dollars, before a market is chosen: what was typed, or what the page is about to fill in.
+function sizeUsd() {
+  if (lev.touched) return (+$('levDep').value || 0) * priceOf({ symbol: lev.unit });
+  return (
+    (noDust(levUnits().find((u) => u.value === lev.unit)?.held, lev.unit) || exampleOf(lev.unit)) *
+    priceOf({ symbol: lev.unit })
+  );
 }
+// What a deposit leaves after a year: the yield at this leverage, less every swap and network fee in and out.
+const leaves = (r, usd, L) => {
+  const l = atMost(r, L),
+    pay = payIn(r, lev.unit),
+    trades = l - 1 + (plain(r) === lev.unit ? 0 : 1);
+  return after({
+    chainId: r.chainId,
+    token: pay,
+    amount: usd / (priceOf(pay) || 1),
+    usd,
+    gain: usd * netAt(r, l),
+    units: STEPS.loop(l),
+    trade: trades * 2 * (isPair(r) ? 0.0006 : 0.0015),
+  });
+};
+export const levMarket = () => levPick().pick;
+function levPick(loan = lev.loan, key = lev.key) {
+  // Any asset can pay for any market on its own network.
+  const chosen = key && data.loans.find((r) => mkey(r) === key && levOk(r) && payIn(r, lev.unit));
+  if (chosen) return { pick: chosen };
+  const usd = sizeUsd(),
+    all = marketsFor(lev.unit, lev.L, loan === 'all').filter((r) => payIn(r, lev.unit)),
+    // Earning comes first. Going long is a choice someone makes.
+    goal = loan || (all.some((r) => loanOf(r) === 'same') ? 'same' : 'USD'),
+    fits = all.filter((r) => goodMarket(r) && (goal === 'all' || loanOf(r) === goal)),
+    // A bet on ETH starts with ETH itself.
+    own = goal === 'USD' ? fits.filter((r) => plain(r) === lev.unit) : [],
+    free = own.length ? own : fits,
+    // The loan should be a small part of what is left to borrow, whatever its size.
+    wide = free.filter((r) => roomy(r.liquidityUsd, usd * (atMost(r, lev.L) - 1), MIN_ROOM));
+  const list = wide.length ? wide : free,
+    score = (r) => leaves(r, usd, lev.L).keeps,
+    held = heldIn(list, (r) => payIn(r, lev.unit));
+  if (!list.length) return { pick: all[0] };
+  return choose(list, score, (r) => held?.[r.chainId] * priceOf(payIn(r, lev.unit)) >= usd * 0.99);
+}
+// The best net rate of one kind, for the choices on top.
+export const bestNet = (rows) => rows.reduce((best, m) => (m.net > (best ?? -Infinity) ? m.net : best), null);
 export const levPos = (r) => r && allLoans().find((e) => mkey(e.r) === mkey(r) && (e.col > 0n || e.debt > 0n));
 // These lenders count every loan in an account together, and the leverage maths knows only one.
 const levBlocked = (r) =>
@@ -321,10 +358,11 @@ function costQuote(r, spend) {
 export async function renderLev() {
   if (document.body.dataset.view !== 'lev' || !data.loans.length) return;
   readFunds(renderLev);
+  readGas(renderLev);
   scanEverywhere();
   const seq = ++lev.seq,
     all = marketsFor(lev.unit, lev.L),
-    r = levMarket();
+    { pick: r, top, better } = levPick();
   if (!r) return levStore.set({ kind: 'lev', unit: lev.unit, pending: false, routes: [], units: levUnits() });
   const cur = posState(r, levPos(r)),
     max = levMax(r),
@@ -339,7 +377,8 @@ export async function renderLev() {
   const away = Math.max(0, ...Object.values(heldIn(all, (x) => payIn(x, lev.unit) || pay) || {}));
   if (!lev.touched)
     $('levDep').value =
-      most || floorTo(away || levUnits().find((u) => u.value === lev.unit)?.held) || exampleOf(lev.unit);
+      noDust(most || floorTo(away || levUnits().find((u) => u.value === lev.unit)?.held), lev.unit) ||
+      exampleOf(lev.unit);
   const typed = +$('levDep').value || 0,
     // Into the collateral, at today's price.
     deposit = swapped ? ((typed * priceOf(pay)) / priceOf(r.collateral)) * 0.999 : typed;
@@ -364,7 +403,9 @@ export async function renderLev() {
     list = every() ? 'all' : loans.length > 1 ? loan : null;
   costQuote(r, borrows + (swapped ? (typed * priceOf(pay)) / usd : 0));
   const worth = typed * priceOf(pay),
-    routes = levRoutes(lev.unit, lev.L, worth, list);
+    earns = levPick('same', null).pick,
+    routes = levRoutes(lev.unit, lev.L, worth, list),
+    pts = ptRoutes(null, lev.L, worth);
   levStore.set({
     kind: 'lev',
     units: levUnits(),
@@ -385,7 +426,17 @@ export async function renderLev() {
     // ETH can borrow ETH against its staked kind, or dollars.
     loan: list,
     loans,
-    held: held && (held[r.chainId] || 0),
+    // What each choice pays at best, and what is left of this one once fees are paid.
+    nets: {
+      same: earns && loanOf(earns) === 'same' ? netAt(earns, atMost(earns, lev.L)) : null,
+      all: bestNet([...levRoutes(lev.unit, lev.L, worth, 'all'), ...pts]),
+    },
+    bet: loan === 'USD',
+    stays: !!top && top !== r,
+    better: better && { name: plain(top), chain: top.chain, usd: better },
+    value: ns.value,
+    keeps: worth > 0 ? leaves(r, worth, lev.L) : null,
+    held: held && Math.max(held[r.chainId] || 0, owned(lev.unit)),
     most,
     swaps: swapped,
     need: needOf({ chainId: r.chainId, token: pay, amount: typed }),
@@ -395,10 +446,7 @@ export async function renderLev() {
     error,
     disabled: terminalState.busy || !!error || !(typed > 0),
     busy: terminalState.busy,
-    routes: [
-      ...routes,
-      ...(every() || kindOf(lev.unit) === 'USD' ? ptRoutes(every() ? null : lev.unit, lev.L, worth) : []),
-    ]
+    routes: [...routes, ...(every() ? pts : kindOf(lev.unit) === 'USD' ? ptRoutes(lev.unit, lev.L, worth) : [])]
       .map((m) => ({ ...m, selected: m.key === mkey(r) }))
       .sort((a, b) => b.net - a.net)
       .filter(every() ? onePerAsset() : () => true),
@@ -563,9 +611,7 @@ async function runLev(r, mode, { L = lev.L, target: wanted, keep = false } = {})
         ? await s.provider.getBalance(me)
         : await new ethers.Contract(pay.address, ERC20, s).balanceOf(me);
       if (have < typed)
-        throw new Error(
-          `You have ${ethers.formatUnits(have, pay.decimals)} ${lev.unit}, not ${$('levDep').value}.`,
-        );
+        throw new Error(`You have ${figure(have, { ...pay, symbol: lev.unit })}, not ${$('levDep').value}.`);
       depQ = await ask(pay, r.collateral, typed);
       dep = depQ.min;
     }
@@ -573,6 +619,11 @@ async function runLev(r, mode, { L = lev.L, target: wanted, keep = false } = {})
     const target = mode === 'close' ? 0 : (wanted ?? targetDebt(s0.col, s0.debt, P, L));
     const reducing = target < cur.debt;
     let helper;
+    const pair = assetOf(r.collateral.symbol),
+      reduced =
+        mode === 'close'
+          ? `Closed the multiplied ${pair}`
+          : `Paid back part of the ${assetOf(r.asset.symbol)} loan`;
     if (reducing) {
       validateMarket(r);
       await openBatch(r.chainId, s);
@@ -580,7 +631,8 @@ async function runLev(r, mode, { L = lev.L, target: wanted, keep = false } = {})
         if (await repayAave(r, s, me, units(target, dd), mode === 'close')) {
           terminalState.busy = false;
           settled();
-          log(mode === 'close' ? 'Debt repaid and collateral withdrawn.' : 'Repayment confirmed.', 'ok');
+          acted(r.protocol, reduced, r);
+          log(mode === 'close' ? 'Debt repaid and collateral withdrawn.' : 'Paid back.', 'ok');
           return true;
         }
       }
@@ -623,12 +675,13 @@ async function runLev(r, mode, { L = lev.L, target: wanted, keep = false } = {})
         : null;
     const router = (depQ || quotes[0] || restQ)?.router;
     if ([depQ, restQ, ...quotes].some((q) => q && !same(q.router, router)))
-      throw new Error('Swap router changed between quotes. Try again.');
+      throw new Error('The price moved. Try again.');
     if (helper) {
       await runRepayment(r, s, e, helper, quotes, mode === 'close');
       settled();
       terminalState.busy = false;
-      log('Repayment confirmed.', 'ok');
+      acted(r.protocol, reduced, r);
+      log('Paid back.', 'ok');
       return true;
     }
     const to = lender(r, s, me, e);
@@ -691,6 +744,15 @@ async function runLev(r, mode, { L = lev.L, target: wanted, keep = false } = {})
     settled();
     if (opening) Object.assign(lev, { key: null, touched: false });
     terminalState.busy = false;
+    acted(
+      r.protocol,
+      opening
+        ? `Multiplied ${pair} to ${lx(L)}`
+        : mode === 'close' || wanted != null
+          ? reduced
+          : `Changed ${pair} to ${lx(L)}`,
+      r,
+    );
     log(`${what} done.`, 'ok');
     done = true;
   } catch (x) {

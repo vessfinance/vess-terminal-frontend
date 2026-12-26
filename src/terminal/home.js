@@ -1,3 +1,4 @@
+import { vaultHolding } from './format.js';
 import { merklRewards } from './merkl.js';
 import { homeGroups } from './homeGroups.js';
 import { readHistory, saveHistory } from './history.js';
@@ -79,13 +80,8 @@ async function scanVaults(owner, warn) {
   const rows = await Promise.all(
     (feed.vaults?.rows || []).map(async (v) => {
       try {
-        const b = await vaultBalance(v, owner);
-        const shares = +b.shares + +b.claimShares + +b.pendingRedeem;
-        const claim = +b.claimAssets;
-        const usd = shares * v.price + +b.pendingDeposit + claim;
-        return usd > 0
-          ? { name: v.name, slug: v.slug, chain: v.chain, contract: v.contract, shares, claim, usd }
-          : null;
+        const mine = vaultHolding(await vaultBalance(v, owner), v.price);
+        return mine.usd > 0 ? { name: v.name, slug: v.slug, chain: v.chain, contract: v.contract, ...mine } : null;
       } catch {
         warn(v.name + ' vault');
       }
@@ -166,6 +162,7 @@ async function loadHome() {
       },
       warn,
     );
+    run.discovery.then(() => (run.found = true)).catch(() => {});
     const markets = loadAgg();
     tasks.push(
       scanVaults(owner, warn)

@@ -50,8 +50,11 @@ export function rsi(values, n = 14) {
 
 // Prices move freely: drag the chart up or down, drag or scroll the price axis. "Auto" fits them again.
 // `fit` is the range the chart picks by itself.
-function freePrices(chart, candles, box, fit) {
+function freePrices(chart, candles, box, fit, moved = () => {}) {
   let range = null;
+  // The box outlives the chart, which is made again when the colours change.
+  const life = new AbortController(),
+    { signal } = life;
   const scale = candles.priceScale(),
     auto = document.createElement('button');
   Object.assign(auto, {
@@ -67,6 +70,7 @@ function freePrices(chart, candles, box, fit) {
     candles.applyOptions({ autoscaleInfoProvider: (base) => (next ? { priceRange: next } : fit(base)) });
     scale.applyOptions({ autoScale: true });
     auto.hidden = !next;
+    moved();
   };
   const height = () => box.clientHeight - chart.timeScale().height();
   const seen = () => {
@@ -85,7 +89,7 @@ function freePrices(chart, candles, box, fit) {
       pane: x <= r.width - scale.width() && y < height(),
     };
   };
-  box.addEventListener('pointerdown', (down) => {
+  const press = (down) => {
     const at = spot(down);
     if (down.button || down.target === auto || (!at.axis && !at.pane)) return;
     // Fingers scroll the page over the chart, and scale prices on the axis.
@@ -113,7 +117,8 @@ function freePrices(chart, candles, box, fit) {
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', up);
-  });
+  };
+  box.addEventListener('pointerdown', press, { signal });
   box.addEventListener(
     'wheel',
     (e) => {
@@ -126,9 +131,9 @@ function freePrices(chart, candles, box, fit) {
         by = Math.exp(Math.max(-60, Math.min(60, e.deltaY)) / 400);
       apply({ minValue: p - (p - from.minValue) * by, maxValue: p + (from.maxValue - p) * by });
     },
-    { passive: false, capture: true },
+    { passive: false, capture: true, signal },
   );
-  box.addEventListener('dblclick', (e) => spot(e).axis && apply(null));
+  box.addEventListener('dblclick', (e) => spot(e).axis && apply(null), { signal });
   auto.onclick = () => apply(null);
   // Prices are handled here, so the library only moves time.
   chart.applyOptions({
@@ -138,11 +143,75 @@ function freePrices(chart, candles, box, fit) {
     },
   });
   apply(null);
-  return { reset: () => range && apply(null), held: () => !!range };
+  return {
+    reset: () => range && apply(null),
+    held: () => !!range,
+    stop() {
+      life.abort();
+      auto.remove();
+    },
+    refit: () => range || apply(null),
+    height,
+    // Everything in view now, and this price as well.
+    show(price) {
+      const now = seen();
+      if (now) apply({ minValue: Math.min(now.minValue, price), maxValue: Math.max(now.maxValue, price) });
+    },
+  };
 }
 
 export function chartTools(chart, candles, volume, box, fit = (base) => base()) {
-  const prices = freePrices(chart, candles, box, fit);
+  let kept = [],
+    keptKey = '',
+    away = null;
+  // Lines that matter stay in view, as long as the candles keep enough height to be read.
+  const include = (info) => {
+    if (!info?.priceRange) return info;
+    let { minValue: low, maxValue: high } = info.priceRange;
+    const { top: above, bottom: below } = candles.priceScale().options().scaleMargins,
+      space = (box.clientHeight - chart.timeScale().height()) * (1 - above - below),
+      own = high - low,
+      reach = (p) => Math.max(low - p, p - high, 0);
+    for (const p of [...kept].sort((a, b) => reach(a) - reach(b))) {
+      const bottom = Math.min(low, p),
+        top = Math.max(high, p);
+      if ((own / (top - bottom)) * space >= 22) [low, high] = [bottom, top];
+    }
+    return { ...info, priceRange: { minValue: low, maxValue: high } };
+  };
+  // One that is too far off waits at the edge it lies behind. A click brings it in.
+  const tag = document.createElement('button');
+  Object.assign(tag, { type: 'button', className: 'chart-away', hidden: true });
+  tag.onclick = () => away && prices.show(away.price);
+  box.append(tag);
+  let placing = 0;
+  const place = () => {
+    cancelAnimationFrame(placing);
+    placing = requestAnimationFrame(() => {
+      const y = away && candles.priceToCoordinate(away.price),
+        out = box.clientHeight && y != null && away && (y < 0 || y > prices.height());
+      tag.hidden = !out;
+      if (!out) return;
+      tag.textContent = (y < 0 ? '↑ ' : '↓ ') + away.away;
+      tag.classList.toggle('up', y < 0);
+      tag.style.right = candles.priceScale().width() + 8 + 'px';
+      tag.style.top = y < 0 ? '4px' : prices.height() - 32 + 'px';
+    });
+  };
+  const prices = freePrices(
+    chart,
+    candles,
+    box,
+    (base) => include(fit(base)),
+    () => place(),
+  );
+  chart.timeScale().subscribeVisibleLogicalRangeChange(place);
+  // Coming back to the page, turning the phone, or the full screen chart.
+  const watch = new ResizeObserver(() => {
+    prices.refit();
+    place();
+  });
+  watch.observe(box);
   let bars = [],
     on = {},
     series = {},
@@ -218,12 +287,20 @@ export function chartTools(chart, candles, volume, box, fit = (base) => base()) 
         );
     } else drop('rsi');
     layout();
+    place();
   }
   const clear = () => {
     drawn.forEach((s) => chart.removeSeries(s));
     drawn = [];
   };
   return {
+    // Before the chart itself is removed.
+    stop() {
+      watch.disconnect();
+      cancelAnimationFrame(placing);
+      prices.stop();
+      tag.remove();
+    },
     // A new market or timeframe: hand-drawn lines belong to the old one.
     setBars(next, same) {
       bars = next;
@@ -241,9 +318,18 @@ export function chartTools(chart, candles, volume, box, fit = (base) => base()) 
       on = next;
       draw();
     },
-    // [{ price, title, bad }], drawn across the chart
+    // [{ price, title, bad, keep, away }], drawn across the chart. keep: worth a wider price range. away: what to say
+    // when it is out of view all the same.
     setLines(next) {
-      const key = JSON.stringify(next);
+      kept = next.filter((l) => l.keep).map((l) => l.price);
+      away = next.find((l) => l.away);
+      const near = kept.map((p) => p.toPrecision(4)).join();
+      if (near !== keptKey) {
+        keptKey = near;
+        prices.refit();
+      }
+      place();
+      const key = JSON.stringify(next.map(({ price, title, bad, plain }) => [price, title, bad, plain]));
       if (key === linesKey) return;
       linesKey = key;
       lines.forEach((l) => candles.removePriceLine(l));

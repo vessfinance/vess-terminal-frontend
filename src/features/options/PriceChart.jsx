@@ -98,6 +98,7 @@ export default function PriceChart({ asset, spot, exp, swing, put, lines, target
     return () => {
       dead = true;
       cancelAnimationFrame(frame);
+      api?.tools.stop();
       api?.c.remove();
       chart.current = null;
     };

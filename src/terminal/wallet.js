@@ -1,3 +1,4 @@
+import { showActivity } from './activity.js';
 import { ethers } from 'ethers';
 import { $, features } from './shared.js';
 import { pickerStore, accountStore, activityStore, holdingsStore } from './stores.js';
@@ -175,7 +176,7 @@ const Wallets = (() => {
       if (manual || (!selected && (alreadyShared || accounts.length > 1)))
         return chooseAccount(provider, name, accounts, manual);
       if (!accounts.length || (selected && !accounts.includes(selected)))
-        throw Error('Accounts changed. Select your wallet again.');
+        throw Error('The account changed. Pick your wallet again.');
       owner = selected || accounts[0];
       if (FORK) await switchChain(1, provider);
       if (version !== id) return;
@@ -379,10 +380,10 @@ async function signer() {
   const owner = terminalState.account,
     provider = walletProvider();
   const users = await provider.request({ method: 'eth_accounts' });
-  if (!owner || !users.some((a) => same(a, owner))) throw Error('Wallet changed. Reconnect before signing.');
+  if (!owner || !users.some((a) => same(a, owner))) throw Error('The wallet changed. Connect it again.');
   const wallet = await new ethers.BrowserProvider(provider).getSigner(owner);
   if (owner !== terminalState.account || provider !== walletProvider())
-    throw Error('Wallet changed. Review the action again.');
+    throw Error('The wallet changed. Check it again.');
   return wallet;
 }
 
@@ -390,6 +391,7 @@ async function signer() {
 function renderWalletIdentity(owner) {
   accountStore.set(owner);
   activityStore.set([]);
+  showActivity(owner);
   holdingsStore.set(null);
   $('walletChain').hidden = true;
 }

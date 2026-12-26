@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bone, Facts, Fold, Go } from '../../components/ui.jsx';
+import { amountText, Bone, Facts, Fold, Go } from '../../components/ui.jsx';
 import { Reveal } from '../../components/motion.jsx';
 import { dollars, shortDate } from '../../terminal/format.js';
 import { initialParams, useOpportunities, useStrategy } from '../../lockstep-host';
@@ -8,8 +8,9 @@ import { ParadexExecutePanel } from '../../lockstep/components/VenueExecutePanel
 import { beatShare } from '../../lockstep/lib/funding';
 import { minDeposit, minLegs, venueMinimum } from '../../lockstep/lib/minimums';
 import { profitAtFunding } from '../../lockstep/lib/perp';
-import { assetName, percent, usd } from './common.js';
+import { assetName, percent, usd, venue } from './common.js';
 import { HedgeOrder } from './HedgeOrder.jsx';
+import Trace from './Trace.jsx';
 
 const STALE_MS = 5 * 60000;
 const REOPEN = 0.25;
@@ -21,31 +22,22 @@ function Funding({ points, level }) {
   // One wild day must not flatten the rest.
   const sorted = list.map((p) => p.apr).sort((a, b) => a - b),
     at = (q) => sorted[Math.round((sorted.length - 1) * q)];
-  const low = Math.min(at(0.02), level, 0),
-    high = Math.max(at(0.98), level, 0),
-    pad = (high - low) * 0.1 || 0.01;
-  const y = (v) => (150 * (high + pad - Math.max(low, Math.min(high, v)))) / (high - low + 2 * pad);
-  const x = (i) => ((840 * i) / (list.length - 1)).toFixed(1);
   return (
-    <>
-      <div className="price">
-        <svg viewBox="0 0 840 150" preserveAspectRatio="none" role="img" aria-label="Funding each day">
-          <path className="base" d={'M0 ' + y(level) + 'H840'} />
-          <path d={'M' + list.map((p, i) => x(i) + ' ' + y(p.apr).toFixed(1)).join('L')} />
-        </svg>
-        <span style={{ top: y(level) }}>Breaks even at {percent(level)}</span>
-      </div>
-      <div className="dates">
-        <span>{shortDate(list[0].t)}</span>
-        <span>Funding a year, last day {percent(list.at(-1).apr)}</span>
-      </div>
-    </>
+    <Trace
+      label="Funding each day"
+      points={list.map((p) => ({ t: p.t, v: p.apr }))}
+      level={level}
+      levelText={'Breaks even at ' + percent(level)}
+      say={(x) => percent(x) + ' a year'}
+      note={'Funding a year, last day ' + percent(list.at(-1).apr)}
+      clip={[Math.min(at(0.02), 0), Math.max(at(0.98), 0)]}
+    />
   );
 }
 
 // Lockstep's calculation picks the strike, the side and the leverage. Its order panel, under the button, opens all three
 // trades. Nothing here trades by itself.
-export default function Trade({ row, history, stale: delayed, owner, terminal, amount, onFigures, onBusy }) {
+export default function Trade({ row, history, stale: delayed, owner, terminal, amount, have, onFigures, onBusy }) {
   const { data, error } = useOpportunities();
   const live = data?.opportunities.find((o) => o.slug === row.slug);
   // A refresh that misses the market must never tear down an order in progress.
@@ -126,6 +118,17 @@ export default function Trade({ row, history, stale: delayed, owner, terminal, a
         ? 'Close the perp yourself on ' + ends + ', or it stays open on its own.'
         : 'Lockstep’s order engine keeps a key that can trade this position but cannot withdraw.';
   }
+
+  // Money that is not in the wallet can still sit in an account on the venue.
+  const lack =
+    !off && owner && have != null && amount > have
+      ? 'Your wallet has ' +
+        (have > 0 ? amountText(have, 2) : 'no') +
+        (have > 0 ? ' USDC. The rest' : ' USDC. All of it') +
+        ' has to be on ' +
+        venue(row.venue) +
+        ' already.'
+      : '';
 
   const beat = ready
     ? beatShare(history || [], (row.expiry - now) / 86400000, r.breakevenFundingApr, !r.paysFunding)
@@ -210,6 +213,7 @@ export default function Trade({ row, history, stale: delayed, owner, terminal, a
       )}
       <div className="foot">
         <div className="say">
+          {lack && <p className="caution">{lack}</p>}
           <p role="status">
             {waiting ? (
               <>

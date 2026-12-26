@@ -1,8 +1,10 @@
+import { acted, spoken } from './activity.js';
 import { ethers } from 'ethers';
 import { apiJson, userError, measure, timing, mapBounded } from './runtime.js';
 import { chainLabel, FORK, same, ERC20, switchChain, approve, log } from './app.js';
 import { HL } from './hl.js';
 import { heldBy, readFunds } from './funds.js';
+import { bring, needActions, needOf } from './need.js';
 import { optionStore } from './stores.js';
 import { terminalState } from './state.js';
 import { openWithdrawal } from './withdraw.js';
@@ -95,11 +97,12 @@ function earnView() {
   if (!unders.includes(state.under)) state.under = unders[0];
   const group = markets.filter((r) => r.underlying === state.under);
   const routes = [...new Map(group.map((r) => [routeKey(r), r])).values()].map((r) => {
-    const token = lockToken(r);
+    const token = lockToken(r),
+      holds = heldBy([[r.chainId, token]]);
     return {
       key: routeKey(r),
       row: r,
-      held: heldBy([[r.chainId, token]])?.[r.chainId] ?? null,
+      held: holds && (holds[r.chainId] || 0),
       label: `${token.symbol} on ${chainLabel(r.chainId)}` + (type === 'call' ? `, paid in ${r.currency}` : ''),
     };
   });
@@ -175,6 +178,7 @@ function earnView() {
             : t.approved
               ? 'accept'
               : 'approve';
+  const locks = order ? Number(ethers.formatUnits(order.amount, market.decimals)) : 0;
   return {
     ...base,
     ready: true,
@@ -196,7 +200,8 @@ function earnView() {
     network: chainLabel(market.chainId),
     lock: state.lock,
     least,
-    locks: order ? Number(ethers.formatUnits(order.amount, market.decimals)) : 0,
+    locks,
+    need: needOf({ chainId: market.chainId, token: lockToken(market), amount: locks, exact: true }),
     size,
     ...insight(op.chains.get(state.under)?.rows || [], market.expiry, spot),
     estimate: market.apr == null ? null : (value * market.apr * days) / 365,
@@ -241,10 +246,12 @@ const updateRyskTicket = () => ryskOpen() && publish();
 
 function checkRyskTicket(t) {
   if (rysk.ticket !== t || terminalState.account !== t.owner || !t.order || t.market.expiry * 1000 <= Date.now()) {
-    throw Error('Market or wallet changed. Request a new quote.');
+    throw Error('Something changed. Ask for a new quote.');
   }
-  if (t.quote && t.quote.terms.validUntil * 1000 <= Date.now()) throw Error('Quote expired. Request a new one.');
-  if (t.socket && t.socket.readyState !== WebSocket.OPEN) throw Error('Rysk disconnected. Request a new quote.');
+  if (t.quote && t.quote.terms.validUntil * 1000 <= Date.now())
+    throw Error('The quote ran out. Ask for a new one.');
+  if (t.socket && t.socket.readyState !== WebSocket.OPEN)
+    throw Error('Rysk went offline for a moment. Ask for a new quote.');
 }
 
 async function checkRyskWallet(t) {
@@ -253,7 +260,7 @@ async function checkRyskWallet(t) {
   );
   checkRyskTicket(t);
   if (Number(chain) !== t.market.chainId || !wallets.some((a) => same(a, t.owner)))
-    throw Error('Check your wallet account and network.');
+    throw Error('Check the account and network in your wallet.');
 }
 
 // Wallet reads must never hide a valid premium. Check again before any transaction.
@@ -330,8 +337,7 @@ async function ryskQuote(t) {
 
 async function submitRysk(t) {
   const { quote, signer: wallet, socket, market: m } = t;
-  if (t.preview || !t.approved || !same(quote.terms.taker, t.owner))
-    throw Error('Request a quote for the connected wallet.');
+  if (t.preview || !t.approved || !same(quote.terms.taker, t.owner)) throw Error('Ask for a quote first.');
   const signed = await Rysk.sign(wallet, quote.terms, t.isEIP1271);
   await checkRyskWallet(t);
   clearInterval(t.clock);
@@ -364,6 +370,8 @@ async function submitRysk(t) {
     : receipt.status === 1
       ? 'is open. The premium is in your wallet.'
       : 'failed. Nothing was locked.';
+  if (receipt?.status === 1)
+    acted('Rysk', `Sold ${label.replace(/ on [^$]*$/, '')}`, { chainId: m.chainId, hash });
   rysk.result = { text: `${label} ${status}`, unknown: !receipt, good: receipt?.status === 1 };
 }
 
@@ -641,6 +649,10 @@ async function optSend(r, { isBuy, size, price, ioc, reduce, subaccount }) {
     },
     await OPTV.deriveHeaders(terminalState.account, s.w),
   );
+  const filled = (res.trades || []).reduce((a, t) => a + +t.trade_amount, 0),
+    name = `${r.id.split('-')[0]} $${r.k.toLocaleString('en-US')} ${r.t === 'C' ? 'call' : 'put'}`;
+  if (filled) acted('Derive', `${isBuy ? 'Bought' : 'Sold'} ${spoken(filled)} ${name}`);
+  else if (!ioc) acted('Derive', `Order to ${isBuy ? 'buy' : 'sell'} ${spoken(size)} ${name}`);
   return `${res.order?.order_status || 'sent'}${res.trades?.length ? `, filled ${res.trades.reduce((a, t) => a + +t.trade_amount, 0)}` : ''}`;
 }
 
@@ -966,6 +978,7 @@ export const optionActions = {
   },
   send: (order) => deriveAction(() => optSend(op.sel, order)),
   // earn
+  gas: (need) => needActions.gas(need),
   route(key) {
     rysk[ryskType()].route = key;
     publish();
@@ -985,10 +998,13 @@ export const optionActions = {
     publish();
   },
   fund() {
-    const { market } = rysk.ticket;
+    const { market } = rysk.ticket,
+      { need } = optionStore.get(),
+      token = lockToken(market);
     clearRyskQuote(rysk.ticket);
     publish();
-    openFunding(Funding.wallet('Rysk collateral', market.chainId, lockToken(market)));
+    if (need) bring(need);
+    else openFunding(Funding.wallet(token.symbol + ' on ' + chainLabel(market.chainId), market.chainId, token));
   },
 };
 

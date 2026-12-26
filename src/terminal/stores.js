@@ -16,10 +16,12 @@ function store(value) {
 const statusStore = store('');
 const accountStore = store(null);
 const holdingsStore = store(null);
+// Every confirmed transaction of this visit, and what the wallet did, action by action.
 const activityStore = store([]);
+const doneStore = store([]);
 const pickerStore = store({ title: 'Connect wallet', message: '', choices: [] });
 
-export { activityStore, statusStore, holdingsStore, pickerStore, accountStore };
+export { activityStore, doneStore, statusStore, holdingsStore, pickerStore, accountStore };
 
 export const lendStore = store(null);
 export const borrowStore = store(null);

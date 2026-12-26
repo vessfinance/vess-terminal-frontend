@@ -1,3 +1,4 @@
+import { acted, spoken } from './activity.js';
 import { ethers } from 'ethers';
 import {
   ERC20,
@@ -424,6 +425,7 @@ async function run(e, what, work) {
     await flushBatch(what);
     lists.clear();
     terminalState.busy = false;
+    acted('DeFi Saver', what, e.r);
     log(text, 'ok');
     done = true;
   } catch (x) {

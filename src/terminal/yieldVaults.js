@@ -1,3 +1,4 @@
+import { acted, spoken } from './activity.js';
 import { Contract, formatUnits, parseUnits, ZeroAddress } from 'ethers';
 import { terminalState } from './state.js';
 import { signer, walletProvider } from './wallet.js';
@@ -5,6 +6,10 @@ import { checkWallet, prepareBatch, flushBatch } from './transactions.js';
 import { sendTx, switchChain } from './app.js';
 import { withRpc } from './runtime.js';
 import { Funding, openFunding } from './funding.js';
+import { heldBy, readFunds, totalHeld } from './funds.js';
+import { floorTo } from './assets.js';
+import { needActions, needOf } from './need.js';
+import { after, readGas, STEPS } from './costs.js';
 
 // Transaction destinations never come from the market feed.
 const lagoon = {
@@ -151,7 +156,7 @@ function amountOf(text, decimals) {
 }
 export async function vaultAction(row, owner, action, text, signal) {
   const cfg = config(row);
-  if (terminalState.busy || terminalState.batch) throw Error('Finish the previous action first.');
+  if (terminalState.busy || terminalState.batch) throw Error('Finish what is open in your wallet first.');
   const plan = {
     signal,
     owner,
@@ -165,15 +170,14 @@ export async function vaultAction(row, owner, action, text, signal) {
     await checkWallet(plan);
     const s = await signer();
     const b = await read(cfg, owner, s);
-    if (b.paused) throw Error('Vault paused.');
+    if (b.paused) throw Error('This vault is paused right now.');
     const isLagoon = cfg === lagoon;
     const deposit = action === 'deposit';
     const withdraw = action === 'withdraw';
     const instant = b.instant && (deposit || (!isLagoon && withdraw));
     let label, fn, args;
     const amount = deposit || withdraw ? amountOf(text, deposit ? 6 : cfg.decimals) : b[action];
-    if (typeof amount !== 'bigint' || amount <= 0n)
-      throw Error('No balance for this action. Refresh your position.');
+    if (typeof amount !== 'bigint' || amount <= 0n) throw Error('There is nothing here to take out.');
     if (deposit) {
       if (!b.allowed) throw Error('This vault only takes deposits from approved wallets.');
       if (!b.enabled || amount > b.usdc) throw Error(b.enabled ? 'Insufficient USDC.' : 'Deposits are disabled.');
@@ -185,7 +189,7 @@ export async function vaultAction(row, owner, action, text, signal) {
           ? [amount, owner]
           : [owner, false, amount, '0x'];
     } else if (withdraw) {
-      if (amount > b.shares) throw Error('Insufficient vault shares.');
+      if (amount > b.shares) throw Error('That is more than you have here.');
       label = instant ? 'Redeem shares' : 'Request withdrawal';
       fn = instant ? 'redeem' : 'requestRedeem';
       args = isLagoon || instant ? [amount, owner, owner] : [owner, owner, owner, false, amount];
@@ -225,15 +229,62 @@ export async function vaultAction(row, owner, action, text, signal) {
       (deposit && (!next.enabled || next.usdc < amount || (!plan.atomic && next.allowance < amount))) ||
       (!deposit && !withdraw && next[action] !== amount)
     )
-      throw Error('Vault conditions changed. Refresh and review again.');
-    const hash = await send(label, b.v, fn, args);
-    return plan.atomic ? await flushBatch(label, plan) : hash;
+      throw Error('The vault has changed. Check the amounts again.');
+    let hash = await send(label, b.v, fn, args);
+    if (plan.atomic) hash = await flushBatch(label, plan);
+    const usd = spoken(formatUnits(amount, 6)) + ' USDC',
+      shares = spoken(formatUnits(amount, cfg.decimals)) + ' shares';
+    acted(
+      row.name,
+      {
+        deposit: 'Deposited ' + usd,
+        withdraw: (instant ? 'Withdrew ' : 'Asked to withdraw ') + shares,
+        claimShares: 'Claimed ' + shares,
+        claimAssets: 'Claimed ' + usd,
+        pendingDeposit: 'Took back a deposit of ' + usd,
+        pendingRedeem: 'Kept ' + shares,
+      }[action],
+      { chainId: cfg.id, hash },
+    );
+    return hash;
   } finally {
     terminalState.busy = false;
   }
 }
 // Brings USDC to the network the vault takes deposits on.
-export const fundVault = (row) =>
-  openFunding(
-    Funding.wallet('USDC for ' + row.name, config(row).id, config(row).id === 1 ? Funding.mainnet : Funding.arb),
-  );
+const usdc = (row) => ({ ...(config(row).id === 1 ? Funding.mainnet : Funding.arb), chainId: config(row).id });
+export const fundVault = (row, need) =>
+  openFunding({
+    ...Funding.wallet('USDC on ' + row.chain, config(row).id, usdc(row)),
+    ...(need && { wantUsd: need.worth, missing: need.missing, from: need.from }),
+  });
+export const vaultGas = (need) => needActions.gas(need);
+// USDC in the wallet, on the networks these trades are paid from.
+export function walletUsdc() {
+  readFunds(() => {});
+  const held = heldBy([
+    [1, Funding.mainnet],
+    [42161, Funding.arb],
+  ]);
+  return held && floorTo(totalHeld(held));
+}
+// What the wallet holds: how much of it can go in, and what is missing for an amount.
+export function vaultFunds(row, amount, apy) {
+  readFunds(() => {});
+  readGas(() => {});
+  // A vault that does not match our records cannot be paid into.
+  if (!vaults[row.slug]) return {};
+  const { id } = config(row),
+    held = heldBy([
+      [1, Funding.mainnet],
+      [42161, Funding.arb],
+    ]);
+  return {
+    start: held && floorTo(held[id] || totalHeld(held)),
+    keeps:
+      apy > 0 && amount > 0
+        ? after({ chainId: id, token: usdc(row), amount, usd: amount, gain: amount * apy, units: STEPS.earn })
+        : null,
+    need: needOf({ chainId: config(row).id, token: usdc(row), amount }),
+  };
+}

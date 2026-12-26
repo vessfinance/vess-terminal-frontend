@@ -5,12 +5,14 @@ export default function ReviewDialog() {
         <form method="dialog">
           <h2 id="reviewTitle"></h2>
           <p id="reviewMessage"></p>
-          <button className="btn" value="cancel" autoFocus>
-            Cancel
-          </button>
-          <button className="btn" value="accept" id="reviewAccept">
-            Continue
-          </button>
+          <div className="answers">
+            <button className="text" value="cancel" autoFocus>
+              Cancel
+            </button>
+            <button className="cta" value="accept" id="reviewAccept">
+              Continue
+            </button>
+          </div>
         </form>
       </dialog>
     </>

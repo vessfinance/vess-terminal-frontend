@@ -1,3 +1,4 @@
+import { acted } from './activity.js';
 import { parseUnits, formatUnits } from 'ethers';
 import { OPTV } from './optvenues.js';
 import { checkLegs, verifiedAction } from './yieldQuote.js';
@@ -184,6 +185,8 @@ export async function acceptQuote(request, { params, action }) {
       headers,
     );
     if (result.rfq_id !== rfq_id || +result.rfq_filled_pct !== 1) throw Error();
+    const asset = legs[0].instrument_name.split('-')[0];
+    acted('Derive', closing ? `Closed the ${asset} yield trade` : `Opened a yield trade on ${asset}`);
     return true;
   } catch (e) {
     if (e.rejected) throw e;

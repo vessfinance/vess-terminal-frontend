@@ -437,7 +437,7 @@ test('borrowing over the limit disables submission and a deposit offers wallet s
   await page.locator('#creditNav [href="#lend"]').click();
   await markets(page, '#lendRoute').nth(1).click();
   await expect(page.locator('#lendRoute .line.best')).toContainText('Felix USDC');
-  await expect(page.locator('#lendRoute')).toContainText('You picked Felix USDC.');
+  await expect(page.locator('#lendRoute .line.best')).toContainText('Felix USDC');
   await expect(page.locator('#walletDialog')).toBeHidden();
   await page.locator('#lendGo').click();
   await expect(page.locator('#walletChoices button')).toHaveCount(2);
@@ -473,6 +473,12 @@ test('Yield compares vaults and markets on their own pages and never leaves Vess
               estApy30: 0.23,
               nav: 1000,
               leverage: 2,
+              price: 1.04,
+              history: [1, 1.01, 1.02, 1.03, 1.04].map((price, i) => ({
+                t: Date.UTC(2026, 11, 10 + i),
+                price,
+                nav: 200 * (i + 1),
+              })),
               performanceFee: 0.12,
             },
             {
@@ -505,6 +511,19 @@ test('Yield compares vaults and markets on their own pages and never leaves Vess
   await expect(y.locator('.figure.result')).toContainText('$202');
   await expect(y).not.toContainText('not listed');
   await expect(y.locator('.foot')).toContainText('Vault data is delayed');
+  // Any point of the share price can be read, by pointer and by key.
+  await y.getByRole('button', { name: /holds and how it earns/ }).click();
+  await expect(markets(page, '#vaultRoute').first()).toContainText('$1,000');
+  await expect(y.locator('.charts')).toContainText('Up from $200 on 10 Dec');
+  const size = y.getByRole('group', { name: 'TVL over time' });
+  await size.hover();
+  await expect(size.getByRole('status')).toHaveText('$600 12 Dec');
+  const price = y.getByRole('group', { name: 'Share price since launch' });
+  await price.hover();
+  await expect(price.getByRole('status')).toHaveText('$1.0200 12 Dec');
+  await price.press('ArrowRight');
+  await expect(price.getByRole('status')).toHaveText('$1.0300 13 Dec');
+  await y.getByRole('button', { name: 'Hide details' }).click();
   await expect(markets(page, '#vaultRoute')).toHaveCount(2);
   await expect(markets(page, '#vaultRoute').nth(1)).toContainText('None yet');
   await markets(page, '#vaultRoute').nth(1).click();
@@ -745,6 +764,24 @@ test('Yield verifies Lagoon and asks the wallet for the exact approval, withdraw
   await asked(3, vault.contract, 'withdraw(uint256,address,address)', 3000000);
   await mine.getByRole('button', { name: 'Claim shares' }).click();
   await asked(4, vault.contract, 'mint(uint256,address)', 2000000000000000000n);
+
+  // A deposit that waits for its settlement has no shares yet. Home and Yield say how many it will be.
+  for (const name of ['balanceOf(address)', 'maxMint(address)', 'maxWithdraw(address)'])
+    responses[id(name).slice(0, 10)] = nothing;
+  responses[id('pendingDepositRequest(uint256,address)').slice(0, 10)] = abi.encode(['uint256'], [2500000]);
+  vault.settlements = [{ at: Date.UTC(2026, 11, 16, 12), kind: 'deposit', amount: 263, price: 1.02 }];
+  await page.addInitScript((values) => (window.yieldCalls = values), responses);
+  await page.reload();
+  await expect(mine.locator('.line')).toContainText('About 2');
+  await expect(mine.locator('.line')).toContainText('$2.50');
+  await expect(mine).toContainText('You get about 2 shares then. The last one was on 16 Dec.');
+  await page.locator('.side-nav [href="#home"]').click();
+  const held = page.locator('[data-group="Yield"]');
+  await expect(held).toContainText('1 deposit waiting');
+  await held.locator('> button').click();
+  await expect(held.locator('.inside')).toContainText('Deposit waiting on Ethereum');
+  await expect(held.locator('.inside')).toContainText('About 2 shares at the next settlement');
+  await expect(held).not.toContainText('0 shares');
 });
 
 test('Derive matches the public unsigned quote preview and rejects modified prices, sides or fees', async () => {
@@ -949,12 +986,14 @@ test('main sections fit phones, tablets and desktop widths', async ({ page }) =>
     await expect(page.locator(selector).first()).toBeVisible();
     for (const width of [320, 390, 768, 901, 1024, 1181, 1280, 1440]) {
       await page.setViewportSize({ width, height: 800 });
-      const overflow = await page.evaluate(() =>
-        [...document.querySelectorAll('html, .modes, .panel-h, .line, .holding, .foot')]
-          .filter((el) => el.clientWidth && el.scrollWidth > el.clientWidth + 1)
-          .map((el) => el.id || el.className || el.tagName),
-      );
-      expect(overflow, hash + ' at ' + width).toEqual([]);
+      // A chart takes one more frame to follow the new width.
+      const overflow = () =>
+        page.evaluate(() =>
+          [...document.querySelectorAll('html, .modes, .panel-h, .line, .holding, .foot, .did')]
+            .filter((el) => el.clientWidth && el.scrollWidth > el.clientWidth + 1)
+            .map((el) => el.id || el.className || el.tagName),
+        );
+      await expect.poll(overflow, hash + ' at ' + width).toEqual([]);
     }
   }
 });
@@ -1025,7 +1064,9 @@ test('waits for balances, hides dust without changing net worth and selects a fu
     2,
   );
   await page.goto('/#lend');
-  await expect(page.locator('#lendPage')).toContainText('You have no USDC yet');
+  // It starts from what the wallet holds, wherever that is.
+  await expect(page.locator('#lendPage')).toContainText('You have 99 USDC');
+  await expect(page.locator('#lendAmt')).toHaveValue('96.03');
   await page.locator('#lendGo').click();
   await expect(page.locator('#fundChain')).toHaveText('Ethereum');
   await expect(page.locator('#fundToken')).toContainText('USDC');
@@ -1272,6 +1313,23 @@ test('Unknown wallet code cannot enable smart signing or start separate Borrow t
 test('A collateral transfer returns to the exact Borrow market for review without opening a loan', async ({
   page,
 }) => {
+  await page.route('https://api.routescan.io/**', (route) =>
+    route.fulfill({
+      headers: { 'access-control-allow-origin': '*' },
+      json: {
+        items: [
+          {
+            chainId: '1',
+            tokenAddress: token(1).address,
+            tokenDecimals: 6,
+            tokenSymbol: 'USDC',
+            tokenQuantity: '1200000000',
+            tokenPrice: '1',
+          },
+        ],
+      },
+    }),
+  );
   await borrowFixture(page);
   const hash = '0x' + '12'.repeat(32),
     router = LIFI_ROUTERS[1],
@@ -1344,12 +1402,17 @@ test('A collateral transfer returns to the exact Borrow market for review withou
   await markets(page, '#borrowRoute').filter({ hasText: 'Fluid' }).click();
   await page.locator('#borrowGo').click();
   await expect(page.locator('#fundTarget')).toContainText('0.5 ETH more on Ethereum');
+  await page.locator('#fundAmt').fill('1201');
+  await expect(page.locator('#fundGo')).toHaveText('Not enough USDC');
+  await expect(page.locator('#fundBalance')).toHaveText('You have 1,200 USDC');
+  await expect(page.locator('#fundBalance')).toHaveClass('bad');
+  await expect(page.locator('#fundGo')).toBeDisabled();
   await page.locator('#fundAmt').fill('1');
-  await page.locator('#fundGo').click();
   await expect(page.locator('#fundStatus')).toContainText('At least 0.5 ETH');
-  await page.locator('#fundAmt').fill('90');
+  await expect(page.locator('#fundGo')).toBeDisabled();
+  await page.locator('#fundAmt').fill('1100');
   await page.locator('#fundGo').click();
-  await expect(page.locator('#fundGo')).toContainText('Confirm 90 USDC');
+  await expect(page.locator('#fundGo')).toContainText('Confirm 1100 USDC');
   await page.locator('#fundGo').click();
   await expect(page.locator('#fundGo')).toHaveText('Review loan');
   await page.reload();
@@ -1477,6 +1540,36 @@ test('An open loan can be repaid in part, and the wallet gets exactly that amoun
   await page.locator('#loanAmt').fill('12000');
   await expect(manage).toContainText('That is more than this loan allows');
   await expect(manage.locator('.go')).toBeDisabled();
+
+  // Home names the protocol and what was done there, once it is confirmed. Approvals are left out.
+  const hash = '0x' + 'ab'.repeat(32);
+  await page.evaluate((hash) => {
+    const before = window.borrowRpc;
+    window.borrowRpc = (method, params) =>
+      method === 'wallet_sendCalls'
+        ? { id: '0x1' }
+        : method === 'wallet_getCallsStatus'
+          ? { status: 200, receipts: [{ status: '0x1', transactionHash: hash }] }
+          : before(method, params);
+  }, hash);
+  await page.locator('.side-nav [href="#home"]').click();
+  await expect(page.locator('#activity')).toHaveCount(0);
+  await page.goBack();
+  await manage.getByRole('button', { name: 'Pay back' }).first().click();
+  await page.locator('#loanAmt').fill('4000');
+  await manage.getByRole('button', { name: 'Pay back' }).last().click();
+  await expect.poll(() => page.evaluate(() => Object.keys(localStorage).join())).toContain('vess-activity');
+  await page.locator('.side-nav [href="#home"]').click();
+  const did = page.locator('#activity .did');
+  await expect(did).toHaveCount(1);
+  await expect(did).toContainText('Morpho');
+  await expect(did).toContainText('Paid back 4,000 USDC');
+  await expect(did).toHaveAttribute('href', 'https://etherscan.io/tx/' + hash);
+  // It is still there after a reload, and gone with the wallet.
+  await page.reload();
+  await expect(did).toHaveCount(1);
+  await page.locator('#disconnect').click();
+  await expect(did).toHaveCount(0);
 });
 
 test('A Hyperliquid position shows on Home once and can be closed after a reload', async ({ page }) => {
@@ -1555,6 +1648,39 @@ test('Perps sits in the same column as Credit and the size drives the margin', a
   await expect(page.locator('#perpsView .figure-in span')).toHaveText('10,000');
   await page.locator('#ppSide').getByRole('button', { name: 'Short' }).click();
   await expect(page.locator('#ppSum')).toContainText('$2,360');
+
+  // Leverage can be typed. Hyperliquid only takes whole numbers, and there is a most for each market.
+  const lever = page.getByLabel('Leverage, typed');
+  await lever.fill('8');
+  await expect(page.locator('#ppLev')).toHaveValue('8');
+  await expect(page.locator('#ppMargin')).toHaveText('$1,250');
+  await lever.fill('8.5');
+  await expect(page.locator('#ppLevNote')).toHaveText('Hyperliquid takes whole numbers');
+  await lever.fill('90');
+  await expect(page.locator('#ppLevNote')).toHaveText('25× is the most here');
+  await lever.fill('5');
+  await lever.press('Enter');
+  await expect(lever).toHaveValue('5');
+  await expect(page.locator('#ppLevNote')).toHaveText('');
+
+  // The size can be typed in the asset instead, and the dollars follow.
+  await expect(page.locator('#ppEqv')).toHaveText('5 ETH');
+  await page.locator('#ppUnit').getByRole('button', { name: 'ETH' }).click();
+  await expect(page.locator('#ppSz')).toHaveValue('5');
+  await expect(page.locator('#ppEqv')).toHaveText('$10,000.00');
+  await expect(page.locator('#ppMargin')).toHaveText('$2,000');
+  await page.locator('#ppSz').fill('1.5');
+  await expect(page.locator('#ppEqv')).toHaveText('$3,000.00');
+  await expect(page.locator('#ppMargin')).toHaveText('$600');
+  await page.locator('#ppQuick').getByRole('button', { name: '$1,000', exact: true }).click();
+  await expect(page.locator('#ppSz')).toHaveValue('0.5');
+  await page.locator('#ppUnit').getByRole('button', { name: 'USD' }).click();
+  await expect(page.locator('#ppSz')).toHaveValue('1000');
+  // The choice is remembered.
+  await page.locator('#ppUnit').getByRole('button', { name: 'ETH' }).click();
+  await page.reload();
+  await expect(page.locator('#ppUnit [aria-pressed=true]')).toHaveText('ETH');
+  await expect(page.locator('#ppSz')).toHaveValue('2.5');
 });
 
 test('One Hyperliquid approval lasts across reloads: open, close and cancel without asking the wallet again', async ({
@@ -1673,6 +1799,28 @@ test('One Hyperliquid approval lasts across reloads: open, close and cancel with
   await page.locator('#ppGo').click();
   await expect.poll(() => sent.filter((a) => a.type === 'order').length).toBe(1);
   expect(sent.at(-1).orders[0]).toMatchObject({ a: 0, b: true, r: false, s: '0.025' });
+  // In the asset itself, the order is exactly what was typed.
+  await page.locator('#ppUnit').getByRole('button', { name: 'ETH' }).click();
+  await page.locator('#ppSz').fill('0.013');
+  await page.locator('#ppGo').click();
+  await expect.poll(() => sent.filter((a) => a.type === 'order').length).toBe(2);
+  expect(sent.at(-1).orders[0]).toMatchObject({ a: 0, b: true, r: false, s: '0.013' });
+
+  // The price now is at the top of the page. A position's name brings its market there.
+  await expect(page.locator('#ppHead th')).toHaveText([
+    'Market',
+    'Size',
+    'Entry',
+    'Liq. price',
+    'Margin',
+    'Profit',
+    '',
+  ]);
+  await page.locator('#ppVenueBtn').click();
+  await page.locator('#ppVenuePop').getByRole('button', { name: /GMX/ }).click();
+  await expect(page.locator('#ppVenueBtn')).toContainText('GMX');
+  await page.locator('#ppRows .t-see').first().click();
+  await expect(page.locator('#ppVenueBtn')).toContainText('Hyperliquid');
 
   // Take profit, stop loss and closing a part sit in the position's own row, and typing survives the price ticking.
   await page.locator('#ppRows [data-ed]').click();
@@ -1720,6 +1868,12 @@ test('One Hyperliquid approval lasts across reloads: open, close and cancel with
   await page.locator('#ppRows [data-co]').click();
   await expect.poll(() => sent.at(-1)).toMatchObject({ type: 'cancel', cancels: [{ a: 0, o: 77 }] });
   expect(await asked()).toHaveLength(signatures);
+  await page.locator('.side-nav [href="#home"]').click();
+  await expect(page.locator('#activity .did')).toContainText([
+    'Cancelled an order on ETH',
+    'Closed the ETH long',
+    'Closed part of the ETH long',
+  ]);
 
   // The stored copy is encrypted, and disconnecting removes it.
   const stored = () =>
@@ -2012,6 +2166,9 @@ test('Multiply always opens something new, and an open position is changed in it
   await expect(manage).toContainText('$1,000 to $2,0');
   // Moving this slider leaves the one on top alone.
   await expect(page.locator('#levL')).toHaveValue('2');
+  await page.locator('.dial:has(#levL) .typed input').fill('2.35');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#levL')).toHaveValue('2.35');
   await manage.getByRole('button', { name: 'Close' }).first().click();
   await expect(manage).toContainText('Pays back $1,000');
   await expect(manage.locator('.go')).toBeEnabled();
@@ -2061,6 +2218,34 @@ test('Chart prices can be dragged and scaled by hand, and fit again with one cli
   // Another candle size starts fitted.
   await page.locator('#ppTf').getByRole('button', { name: '4h', exact: true }).click();
   await expect(auto).toBeHidden();
+  // An example size leaves the candles alone and names the liquidation price at the edge.
+  const away = chart.locator('.chart-away');
+  await expect(away).toHaveText('↓ Liquidation $1,640, 18% lower');
+  // A size or leverage of your own brings the line into view.
+  await page.locator('#ppQuick').getByRole('button', { name: '1,000', exact: true }).click();
+  await expect(away).toBeHidden();
+  await expect(auto).toBeHidden();
+  // So far off that the candles would go flat: one click shows it, another goes back.
+  await page.locator('#ppLev').fill('2');
+  await expect(away).toContainText('48% lower');
+  await away.click();
+  await expect(away).toBeHidden();
+  await expect(auto).toBeVisible();
+  await auto.click();
+  await expect(away).toBeVisible();
+  // The other colours make a new chart. Nothing of the old one stays behind.
+  await page.locator('.side .theme').last().click();
+  await expect(away).toHaveCount(1);
+  await expect(auto).toHaveCount(1);
+  await expect(away).toContainText('48% lower');
+  await expect(page.locator('html')).not.toHaveClass(/turning/);
+  await chart.scrollIntoViewIfNeeded();
+  const at = await chart.boundingBox();
+  await page.mouse.move(at.x + 200, at.y + 120);
+  await page.mouse.down();
+  await page.mouse.move(at.x + 200, at.y + 180, { steps: 4 });
+  await page.mouse.up();
+  await expect(auto).toBeVisible();
 });
 
 test('Fixed yield: a PT is priced to its date, bought with any dollar, and an unknown market is refused', async ({
@@ -2379,6 +2564,8 @@ test('Credit asks for the end date, says what is missing, and multiplies from an
   const terms = page.locator('#borrow .terms button');
   // Any time and two dates. An offer that ends tomorrow is left out.
   await expect(terms).toHaveCount(3);
+  // Always the day itself, also when a month has only one.
+  for (const n of [1, 2]) await expect(terms.nth(n)).toContainText(/^\d+ [A-Z][a-z]{2}/);
   await terms.nth(1).click();
   await expect(page.locator('#borrowRoute .line.best')).toContainText('Morpho Midnight');
   await expect(page.locator('#borrowRoute .line.best')).toContainText('4.05%');
@@ -2399,12 +2586,71 @@ test('Credit asks for the end date, says what is missing, and multiplies from an
   // It opens on what the wallet holds, also when that is on another network.
   await expect(page.locator('#levDep')).toHaveValue('1.5');
   await expect(page.locator('#levPage .need')).toContainText('1.5 ETH on Arbitrum');
-  await page.locator('#levRoute').getByRole('button', { name: 'Every asset' }).click();
+  await page.locator('#levPage').getByRole('button', { name: 'All assets' }).click();
   await expect(page.locator('#levRoute h2')).toHaveText('Everything you can multiply');
   // A market for another asset turns the deposit into the same worth of it.
   await markets(page, '#levRoute').filter({ hasText: 'PT-' }).first().click();
   await expect(page.locator('#ptPage .need')).toBeVisible();
   expect(+(await page.locator('#ptDep').inputValue())).toBeGreaterThan(1000);
+});
+
+test('What the wallet does not have comes first, on the page and in the window that brings money over', async ({
+  page,
+}) => {
+  const tiny = 289_000_000_000_000n;
+  await page.route('https://api.routescan.io/**', (route) =>
+    route.fulfill({
+      headers: { 'access-control-allow-origin': '*' },
+      json: {
+        items: [
+          {
+            chainId: '42161',
+            tokenAddress: zero,
+            tokenDecimals: 18,
+            tokenSymbol: 'ETH',
+            tokenQuantity: String(tiny),
+            tokenPrice: '2000',
+          },
+        ],
+      },
+    }),
+  );
+  // Every network answers for itself.
+  for (const [host, id] of [
+    ['https://forno.celo.org/**', '0xa4ec'],
+    ['https://arb1.arbitrum.io/**', '0xa4b1'],
+  ])
+    await page.route(host, (route) => {
+      const body = route.request().postDataJSON();
+      const reply = (r) => ({
+        id: r.id,
+        jsonrpc: '2.0',
+        result:
+          r.method === 'eth_chainId'
+            ? id
+            : r.method === 'eth_getBalance' && id === '0xa4b1'
+              ? '0x' + tiny.toString(16)
+              : '0x' + '0'.repeat(64),
+      });
+      return route.fulfill({
+        headers: { 'access-control-allow-origin': '*' },
+        json: Array.isArray(body) ? body.map(reply) : reply(body),
+      });
+    });
+  await injectWallets(page);
+  await page.goto('/#borrow');
+  await connect(page);
+  const need = page.locator('#borrow .need');
+  // Untouched, it starts from the little there is.
+  await expect.poll(async () => +(await page.locator('#collateral').inputValue())).toBeLessThan(0.000289);
+  await page.locator('#collateral').fill('1');
+  await expect(need).toContainText('You have 0.000289 ETH');
+  await expect(need).toContainText('This needs 1.');
+  await expect(page.locator('#borrowGo')).toHaveText('Not enough ETH');
+  await expect(page.locator('#borrowGo')).toBeDisabled();
+  await need.getByRole('button', { name: /^Use 0\.000\d+ ETH$/ }).click();
+  await expect(need).not.toContainText('This needs');
+  expect(+(await page.locator('#collateral').inputValue())).toBeLessThan(0.000289);
 });
 
 test('Light mode is one click away, stays after a reload and redraws the charts', async ({ page }) => {
@@ -2975,7 +3221,7 @@ test('A page that waits for its data shows its shape, and nothing of it is left 
   await expect(page.locator('#lendRoute')).toContainText('APY');
   await expect(shapes('#lendPage')).toHaveCount(0);
   // What is above did not move when the figures came.
-  expect(Math.abs((await top('#lendPage .term')) - amounts)).toBeLessThan(4);
+  await expect.poll(async () => Math.abs((await top('#lendPage .term')) - amounts)).toBeLessThan(4);
   for (const [hash, box] of [
     ['#borrow', '#borrow'],
     ['#leverage', '#levPage'],

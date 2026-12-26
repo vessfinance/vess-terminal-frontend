@@ -4,9 +4,9 @@ import { accountStore, depositsStore, fundsStore, lendStore } from '../../termin
 import { dollars, fmtUsd, money, pct, shortDate } from '../../terminal/format.js';
 import { Amount, Bone, Examples, Go, Head, Line, Result, Section, setAmount } from '../../components/ui.jsx';
 import Picker from '../../components/Picker.jsx';
-import { choices, short, useStore, worth } from './common.js';
+import { choices, chosenFor, short, tooSmall, useStore, worth } from './common.js';
 import Empty from './Empty.jsx';
-import Need, { needAction } from '../../components/Need.jsx';
+import Need, { blocked, needAction } from '../../components/Need.jsx';
 import Term, { Dated, useDated } from './Term.jsx';
 import Markets from './Markets.jsx';
 
@@ -26,14 +26,14 @@ const rewards = (r) =>
 
 function why(s, owner) {
   const { selected, symbol, held, amount } = s;
-  if (!selected) return '';
+  if (!selected || s.picked) return '';
   if (s.term) return 'The rate cannot change until ' + shortDate(selected.expiry) + '.';
-  if (s.picked) return 'You picked ' + vaultName(selected) + '.';
-  if (owner && held?.[selected.chainId] >= amount && amount > 0)
-    return selected !== s.top
-      ? 'The best rate on ' + selected.chain + ', where your ' + symbol + ' already is.'
-      : 'The best rate, and your ' + symbol + ' is already on ' + selected.chain + '.';
-  return 'The best rate with room for your amount.';
+  const here = owner && held?.[selected.chainId] >= amount && amount > 0;
+  if (here && selected !== s.top)
+    return 'The best on ' + selected.chain + ', where your ' + symbol + ' already is.';
+  if (!(amount > 0)) return 'The best rate today.';
+  const passed = s.list.filter((m) => m.apy > selected.apy).map((m) => m.tvlUsd ?? Infinity);
+  return chosenFor('best', passed, amount * s.price);
 }
 
 export default function Lend({ view, actions }) {
@@ -77,7 +77,9 @@ export default function Lend({ view, actions }) {
           ? amount * ((1 + r.apy) ** r.years - 1)
           : amount * r.apy,
     usd = r?.pt && s.quote?.out ? s.quote.out * r.end - amount * price : earn * price;
-  const need = owner && s.need;
+  const need = owner && s.need,
+    // Fees are paid once. When they are more than what comes in, that is the thing to know.
+    tiny = amount > 0 && s.keeps?.keeps < 0 && !need?.short;
   const known = owner && s.held;
   const cents = usd > 0 && usd < 10;
   return (
@@ -145,7 +147,16 @@ export default function Lend({ view, actions }) {
           </div>
         </div>
       </div>
-      {need && <Need need={need} busy={s.busy} onBring={act.fund} onGas={actions.need.gas} />}
+      {need && (
+        <Need
+          need={need}
+          busy={s.busy}
+          max={s.max}
+          onBring={act.fund}
+          onGas={actions.need.gas}
+          onUse={(v) => setAmount('lendAmt', v)}
+        />
+      )}
       <Term
         loading={s.pending && 8}
         label="You take it out"
@@ -192,37 +203,42 @@ export default function Lend({ view, actions }) {
         }
       />
       <div className="foot">
-        <p className={hold && (s.quote?.error || usd < 0) ? 'caution' : ''}>
+        <p className={tiny || (hold && (s.quote?.error || usd < 0)) ? 'caution' : ''}>
           {s.pending ? (
             <Bone w="88%" />
           ) : !r ? (
             ''
+          ) : hold && s.quote?.error ? (
+            s.quote.error
+          ) : tiny ? (
+            tooSmall(s.keeps, price, symbol, hold ? 'by then' : 'in a year')
           ) : hold ? (
-            s.quote?.error ||
-            (usd < 0
-              ? 'Fees cost more than this earns by then. Try a larger amount or a later date.'
-              : r.fixed
-                ? 'Lent on Morpho Midnight. You can leave early at the market price.'
-                : 'Backed by ' +
-                  r.market.replace(/^PT-/, '') +
-                  '. You can sell before ' +
-                  shortDate(r.expiry) +
-                  ' at the market price.')
+            usd < 0 ? (
+              'Fees cost more than this earns by then. Try a larger amount or a later date.'
+            ) : r.fixed ? (
+              'Lent on Morpho Midnight. You can leave early at the market price.'
+            ) : (
+              'Backed by ' +
+              r.market.replace(/^PT-/, '') +
+              '. You can sell before ' +
+              shortDate(r.expiry) +
+              ' at the market price.'
+            )
           ) : s.better ? (
-            vaultName(s.top) + ' on ' + s.top.chain + ' pays ' + money(s.better) + ' more a year, after a bridge.'
+            vaultName(s.top) + ' on ' + s.top.chain + ' earns ' + money(s.better) + ' more in a year, after fees.'
           ) : (
             (r.protocol === 'Morpho'
               ? 'Your ' + symbol + ' goes into ' + r.market
               : 'Your ' + symbol + ' goes to ' + r.protocol) +
             ' on ' +
             r.chain +
-            '. Withdraw any time, up to what is withdrawable.'
+            (r.liquidityUsd == null ? '. Withdraw any time.' : '. Withdraw any time, up to what is withdrawable.')
           )}
         </p>
         <Go
           id="lendGo"
           busy={s.busy}
-          disabled={!r || !(amount > 0) || !!s.quote?.error}
+          disabled={!r || !(amount > 0) || !!s.quote?.error || blocked(need)}
           onClick={() => (owner ? (need ? act.fund() : act.deposit()) : actions.connect())}
         >
           {!owner ? 'Connect wallet' : need ? needAction(need) : 'Deposit ' + short(amount) + ' ' + symbol}

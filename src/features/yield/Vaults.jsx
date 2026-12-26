@@ -16,8 +16,12 @@ import {
   setAmount,
   Skeleton,
 } from '../../components/ui.jsx';
-import { dollars, money, shortDate } from '../../terminal/format.js';
+import { dayOf, dollars, fmtUsd, money, shortDate, vaultHolding } from '../../terminal/format.js';
+import { fundsStore } from '../../terminal/stores.js';
+import Need, { needAction } from '../../components/Need.jsx';
+import { tooSmall, useStore } from '../credit/common.js';
 import List from '../credit/Markets.jsx';
+import Trace from './Trace.jsx';
 import { assetKind, assetName, errorText, percent, signed, usd, useRead } from './common.js';
 
 // Where each vault lives, and where people can also deposit into it directly.
@@ -26,7 +30,7 @@ const HOMES = {
   orchard: ['T3tris', 'https://earn.t3tris.finance/vaults/42161/'],
   t3tris: ['T3tris', 'https://earn.t3tris.finance/vaults/42161/'],
 };
-const COLUMNS = ['Vault', 'Trades', 'Network', 'Share price', 'APY'];
+const COLUMNS = ['Vault', 'Trades', 'Share price', 'TVL', 'APY'];
 const module = () => import('../../terminal/yieldVaults.js');
 const list = (items) =>
   items.length < 3 ? items.join(' and ') : items.slice(0, -1).join(', ') + ' and ' + items.at(-1);
@@ -70,31 +74,42 @@ const rate = (v) =>
     ? null
     : v.estApy30 * (v.estApy30 > 0 ? 1 - (v.fees?.performance ?? v.performanceFee ?? 0) : 1);
 
-function SharePrice({ v }) {
-  const points = (v.history || []).filter((p) => Number.isFinite(p.price));
-  if (points.length < 2) return null;
-  const prices = [...points.map((p) => p.price), 1];
-  const low = Math.min(...prices),
-    high = Math.max(...prices),
-    pad = (high - low) * 0.12 || 0.01;
-  const y = (price) => (150 * (high + pad - price)) / (high - low + 2 * pad);
-  const from = points[0].t,
-    span = points.at(-1).t - from || 1;
-  const path = points.map((p) => ((840 * (p.t - from)) / span).toFixed(1) + ' ' + y(p.price).toFixed(1));
+const tvl = (n) => (n == null ? '—' : n < 1e6 ? dollars(n) : fmtUsd(n));
+// How much people have put in and what a share is worth, side by side since the first day on record.
+function Growth({ v }) {
+  const over = (key) =>
+    (v.history || []).filter((p) => Number.isFinite(p[key])).map((p) => ({ t: p.t, v: p[key] }));
+  const size = over('nav'),
+    price = over('price'),
+    four = (x) => '$' + x.toFixed(4);
   return (
-    <>
-      <div className={'price' + (gain(v) < 0 ? ' down' : '')}>
-        <svg viewBox="0 0 840 150" preserveAspectRatio="none" role="img" aria-label="Share price since launch">
-          <path className="base" d={'M0 ' + y(1) + 'H840'} />
-          <path d={'M' + path.join('L')} />
-        </svg>
-        <span style={{ top: y(1) }}>$1.00 at launch</span>
+    <div className="charts">
+      <div>
+        <span className="caption">TVL</span>
+        <strong>{tvl(v.nav)}</strong>
+        <small>
+          {size.length > 1 && v.nav !== size[0].v
+            ? (v.nav > size[0].v ? 'Up from ' : 'Down from ') + tvl(size[0].v) + ' on ' + dayOf(size[0].t)
+            : 'Total in the vault'}
+        </small>
+        {size.length > 1 && <Trace label="TVL over time" points={size} level={0} fill say={tvl} />}
       </div>
-      <div className="dates">
-        <span>{shortDate(from)}</span>
-        <span>Share price, today ${v.price.toFixed(4)}</span>
+      <div>
+        <span className="caption">Share price</span>
+        <strong>{v.price == null ? '—' : four(v.price)}</strong>
+        <small>{v.price == null ? 'No price yet' : signed(gain(v)) + ' since launch'}</small>
+        {price.length > 1 && (
+          <Trace
+            label="Share price since launch"
+            points={price}
+            level={1}
+            levelText="$1.00 at launch"
+            say={four}
+            down={gain(v) < 0}
+          />
+        )}
       </div>
-    </>
+    </div>
   );
 }
 
@@ -108,7 +123,7 @@ function Details({ v }) {
         The vault buys a price for later and sells the same price today, or the other way round. Price moves cancel
         out. What is left is funding, the fee traders pay each other every hour.
       </p>
-      <SharePrice v={v} />
+      <Growth v={v} />
       {held.length > 0 && (
         <>
           <Head columns={['Market', 'Forward', 'Perp', 'Size', 'Funding']} />
@@ -125,9 +140,7 @@ function Details({ v }) {
       )}
       <Facts
         items={[
-          ['Result so far', signed(gain(v))],
           ['Getting money out', 'About a week, 30 days at most'],
-          ['Total in the vault', dollars(v.nav)],
           ['Leverage', v.leverage > 0 ? v.leverage.toFixed(2) + '×' : 'None'],
           ['Spare margin', dollars(spare)],
           ['Fee', percent(v.fees?.performance ?? v.performanceFee, 0) + ' of profit'],
@@ -135,7 +148,10 @@ function Details({ v }) {
             fundingDays(v) + '-day estimate, before fees',
             v.estApy30 == null ? 'None yet' : percent(v.estApy30) + ' APY',
           ],
-          ['Waiting to leave', v.queue ? amountText(+v.queue.redemptions, 2) + ' shares' : '—'],
+          [
+            'Waiting to leave',
+            !v.queue ? '—' : +v.queue.redemptions ? amountText(+v.queue.redemptions, 2) + ' shares' : 'Nothing',
+          ],
         ]}
       />
     </>
@@ -172,6 +188,8 @@ function useAction(v, owner, done) {
 export default function Vaults({ feed, owner, terminal, loading, refresh, slug }) {
   const [amount, setValue] = useState(1000);
   const [open, setOpen] = useState(false);
+  const typed = useRef(false);
+  const [tools, setTools] = useState(null);
   const rows = feed?.rows || [];
   const best = [...rows].sort((a, b) => active(b) - active(a) || (rate(b) ?? -9) - (rate(a) ?? -9))[0];
   const picked = rows.find((v) => v.slug === slug);
@@ -187,13 +205,29 @@ export default function Vaults({ feed, owner, terminal, loading, refresh, slug }
     yearly = amount * (apy || 0);
   const wallet = b ? +b.usdc : null;
   const short = wallet != null && amount > wallet;
+  useStore(fundsStore);
+  useEffect(() => {
+    if (owner) module().then((m) => setTools(() => m));
+  }, [owner]);
+  const { start, keeps, need: missing } = (owner && v && tools?.vaultFunds(v, amount, apy)) || {};
+  const need = short ? missing : null;
+  // Start from what the wallet holds. An edited amount stays.
+  useEffect(() => {
+    // Less than a cent is what an earlier deposit left behind.
+    if (typed.current || !(start >= 0.01)) return;
+    const input = document.getElementById('vaultAmt');
+    input.value = String(start);
+    setValue(start);
+  }, [start]);
   const share = v && amount > 0 ? amount / (v.nav + amount) : 0;
   const row = (x) => ({
     rowKey: x.slug,
     icon: x.name,
     logo: x.slug === 'orchard' ? '/lockstep/vaults/orchard.svg' : '/lockstep/vaults/lockstepUSDC.svg',
     name: x.name,
-    cells: [trades(x), x.chain, usd(x.price, 4), rate(x) == null ? 'None yet' : percent(rate(x))],
+    detail: x.chain,
+    phone: trades(x),
+    cells: [trades(x), usd(x.price, 4), tvl(x.nav), rate(x) == null ? 'None yet' : percent(rate(x))],
     onClick: () => (location.hash = '#yield/vaults/' + x.slug),
     'aria-label': 'Select ' + x.name + ' vault',
   });
@@ -212,6 +246,7 @@ export default function Vaults({ feed, owner, terminal, loading, refresh, slug }
               : b && +b.pendingDeposit > 0
                 ? 'Your last deposit is still waiting to settle.'
                 : '';
+  const tiny = !blocked && !need && !short && keeps?.keeps < 0;
   const note = action.error
     ? action.error
     : action.done === 'deposit'
@@ -222,11 +257,15 @@ export default function Vaults({ feed, owner, terminal, loading, refresh, slug }
         (balance.error && owner && !b
           ? 'Your balance could not be read. It is tried again every minute.'
           : short
-            ? 'You have ' + amountText(wallet, 2) + ' USDC on ' + v.chain + '.'
-            : (share > 0.2 ? 'You would own ' + Math.round(share * 100) + '% of this small vault. ' : '') +
-              (b && !b.instant
-                ? 'Your USDC joins at the next settlement, about twice a week. You can cancel until then.'
-                : 'If funding turns, the share price falls. Leaving can take about a week.'));
+            ? need
+              ? ''
+              : 'You have ' + amountText(wallet, 2) + ' USDC on ' + v.chain + '.'
+            : tiny
+              ? tooSmall(keeps, 1, 'USDC')
+              : (share > 0.2 ? 'You would own ' + Math.round(share * 100) + '% of this small vault. ' : '') +
+                (b && !b.instant
+                  ? 'Your USDC joins at the next settlement. ' + lastOne(v) + 'You can cancel until then.'
+                  : 'If funding turns, the share price falls. Leaving can take about a week.'));
   return (
     <>
       <div className="pair">
@@ -236,7 +275,10 @@ export default function Vaults({ feed, owner, terminal, loading, refresh, slug }
             id="vaultAmt"
             label="USDC to deposit"
             initial="1000"
-            onInput={(e) => setValue(+e.target.value)}
+            onInput={(e) => {
+              typed.current = true;
+              setValue(+e.target.value);
+            }}
             unit={<span className="unit-text">USDC</span>}
           />
           <div className="under">
@@ -262,7 +304,7 @@ export default function Vaults({ feed, owner, terminal, loading, refresh, slug }
         <div>
           <span className="caption">{yearly < 0 ? 'You can lose' : 'You can make'}</span>
           <Result loading={!v && loading} bad={yearly < 0} unit={<span className="unit-text">a year</span>}>
-            {dollars(yearly)}
+            {Math.abs(yearly) < 10 && yearly ? money(yearly) : dollars(yearly)}
           </Result>
           <div className="under">
             <span>
@@ -281,13 +323,22 @@ export default function Vaults({ feed, owner, terminal, loading, refresh, slug }
           </div>
         </div>
       </div>
+      {need && (
+        <Need
+          need={need}
+          max={start}
+          onBring={() => tools.fundVault(v, need)}
+          onGas={(n) => tools.vaultGas(n)}
+          onUse={(x) => setAmount('vaultAmt', x)}
+        />
+      )}
       {!v && loading ? (
         <>
           <List
             title="Vaults"
             columns={COLUMNS}
             rows={[]}
-            loading={{ label: 'Loading vaults.', rows: 2, icon: true }}
+            loading={{ label: 'Loading vaults.', rows: 2, icon: true, detail: true }}
           />
           <FootBones />
           <Section title="Your positions">
@@ -342,20 +393,28 @@ export default function Vaults({ feed, owner, terminal, loading, refresh, slug }
             </div>
           </Fold>
           <div className="foot">
-            <p className={action.error ? 'caution' : ''} role="status">
+            <p className={action.error || (tiny && !action.done) ? 'caution' : ''} role="status">
               {note}
             </p>
             <Go
               id="vaultGo"
               busy={action.busy === 'deposit'}
               disabled={
-                owner ? !b || !(amount > 0) || (blocked && !short) || !!action.busy || !!action.done : !terminal
+                owner
+                  ? !b ||
+                    !(amount > 0) ||
+                    (blocked && !short) ||
+                    need?.short ||
+                    need?.checking ||
+                    !!action.busy ||
+                    !!action.done
+                  : !terminal
               }
               onClick={async () =>
                 !owner
                   ? terminal.connect()
                   : short
-                    ? (await module()).fundVault(v)
+                    ? (await module()).fundVault(v, need)
                     : action.run('deposit', document.getElementById('vaultAmt').value)
               }
             >
@@ -364,7 +423,9 @@ export default function Vaults({ feed, owner, terminal, loading, refresh, slug }
                 : action.done
                   ? 'Done'
                   : short
-                    ? 'Get USDC on ' + v.chain
+                    ? need
+                      ? needAction(need)
+                      : 'Get USDC on ' + v.chain
                     : 'Deposit ' + amountText(amount, 6) + ' USDC'}
             </Go>
           </div>
@@ -406,6 +467,12 @@ function Shares({ rows, owner, changed, partial }) {
   );
 }
 
+// The people who run a vault settle it, on no fixed day. The last time is all that can be said for sure.
+const lastOne = (v) => {
+  const at = Math.max(0, ...(v.settlements || []).map((s) => s.at));
+  return at ? 'The last one was on ' + dayOf(at) + '. ' : '';
+};
+
 function Holding({ v, owner, found }) {
   const {
     value: b,
@@ -415,13 +482,19 @@ function Holding({ v, owner, found }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
   const action = useAction(v, owner, reload);
+  const mine = b && vaultHolding(b, v.price);
   const waiting = b
     ? [
         ['claimAssets', amountText(+b.claimAssets, 2) + ' USDC from your last withdrawal is ready.', 'Claim USDC'],
         ['claimShares', amountText(+b.claimShares) + ' shares from your deposit are ready.', 'Claim shares'],
         [
           'pendingDeposit',
-          'Your ' + amountText(+b.pendingDeposit, 2) + ' USDC deposit is waiting for the next settlement.',
+          'Your ' +
+            amountText(mine.waiting, 2) +
+            ' USDC is waiting for the next settlement. You get about ' +
+            amountText(mine.coming, 2) +
+            ' shares then. ' +
+            lastOne(v),
           'Cancel deposit',
         ],
         [
@@ -452,7 +525,12 @@ function Holding({ v, owner, found }) {
     <div data-vault={v.slug}>
       <Line
         name={v.name}
-        cells={[trades(v), v.chain, amountText(+b.shares), money(+b.shares * v.price)]}
+        cells={[
+          trades(v),
+          v.chain,
+          mine.shares > 0 || !mine.waiting ? amountText(mine.shares) : 'About ' + amountText(mine.coming, 2),
+          money(mine.usd),
+        ]}
         note={
           +b.shares > 0 && (
             <button

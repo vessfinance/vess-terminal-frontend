@@ -1,5 +1,5 @@
+import { acted, spoken } from './activity.js';
 import { setPicker, networkChoice, tokenChoice } from './picker.js';
-import { quantity } from './format.js';
 import { walletBalances, holding, balanceKey, networkBalance } from './balances.js';
 import { Portfolio } from './portfolio.js';
 import { ethers } from 'ethers';
@@ -14,10 +14,11 @@ import {
   PIN,
   sw,
   supportedChains,
+  networkLogo,
 } from './swap.js';
 import { OPTV } from './optvenues.js';
 import { validateMarket } from './safety.js';
-import { withRpc, reviewAction } from './runtime.js';
+import { withRpc, reviewAction, userError } from './runtime.js';
 import { renderActive, reviewBorrow, POOL, FORK, ERC20, log, chainLabel, esc, money } from './app.js';
 import { walletProvider, signer, connect } from './wallet.js';
 import { prepareBatch, flushBatch } from './transactions.js';
@@ -27,8 +28,12 @@ import { deriveSession } from './options.js';
 import { $, features } from './shared.js';
 import { loadUser, renderPerps, isPool, selRow, loadPools } from './perps.js';
 import { loadDeposits } from './lend.js';
-import { assetOf } from './assets.js';
+import { assetOf, assetPrice, figure } from './assets.js';
+import { keepFor, readGas } from './costs.js';
+import { assetLogo, discOf } from './logos.js';
 import { fundsStore } from './stores.js';
+
+const shortAddress = (a) => a.slice(0, 6) + '…' + a.slice(-4);
 
 // Exact-input funding. A destination is resolved by the selected market, never by a user-supplied address.
 const Funding = (() => {
@@ -45,16 +50,16 @@ const Funding = (() => {
   const amount = (value, token) =>
     ethers.formatUnits(value, token.decimals).replace(/\.0$/, '') + ' ' + token.symbol;
   const wallet = (name, chainId, token) => ({ kind: 'wallet', name, token: { ...token, chainId } });
-  const hyper = () => ({ ...wallet('Hyperliquid perps', 1337, arb), kind: 'hl', min: '5000000' });
+  const hyper = () => ({ ...wallet('Hyperliquid', 1337, arb), kind: 'hl', min: '5000000' });
   const derive = (row) => ({
-    ...wallet('Derive · ' + row.x.cur, 1, mainnet),
+    ...wallet('Derive for ' + row.x.cur, 1, mainnet),
     kind: 'derive',
     manager: row.x.mgr,
     min: '10000000',
   });
   const lend = (r) => ({
     kind: 'lend',
-    name: r.protocol + ' · ' + r.market,
+    name: r.tx.kind === 'aave' ? r.protocol + ' ' + r.asset.symbol : r.market,
     market: r,
     token: { ...r.asset, chainId: r.chainId },
   });
@@ -145,7 +150,7 @@ const Funding = (() => {
     if (raw(e.toAmountMin) < raw(minimum) && plan.quoted)
       throw Object.assign(Error('The price moved. Check the new amount and try again.'), { moved: true });
     if (raw(e.toAmountMin) < raw(minimum))
-      throw Error('Increase the amount. At least ' + amount(minimum, t) + ' must arrive after fees.');
+      throw Error('Send more. At least ' + figure(minimum, t) + ' has to arrive after fees.');
     return { to: tx.to, data: tx.data, value: BigInt(tx.value || 0) };
   }
 
@@ -202,7 +207,7 @@ const Funding = (() => {
       !users.some((a) => matches(a, plan.owner)) ||
       Number(chain) !== plan.source.chainId
     ) {
-      throw Error('Wallet or source network changed. Review a new quote.');
+      throw Error('Something changed. Check the route again.');
     }
   }
 
@@ -210,16 +215,16 @@ const Funding = (() => {
     const { plan, direct, q } = quote,
       { source, input, owner, router, receiver } = plan;
     const n = raw(input);
-    if (FORK || !matches(terminalState.account, owner)) throw Error('Connect the original wallet on mainnet.');
+    if (FORK || !matches(terminalState.account, owner)) throw Error('Connect the wallet you started with.');
     const tx = direct ? null : validate(q, plan);
     const fresh = () => {
-      if (Date.now() - quote.at > 90000) throw Error('Quote expired. Review a fresh route before sending.');
+      if (Date.now() - quote.at > 90000) throw Error('That took a while. Check the route again.');
     };
     fresh();
     await swChain(source.chainId);
     await checkOwner(plan);
     const s = await signer();
-    if (!matches(await s.getAddress(), owner)) throw Error('Signer changed.');
+    if (!matches(await s.getAddress(), owner)) throw Error('The wallet changed. Try again.');
     if (!isNative(source)) {
       const token = new ethers.Contract(
         source.address,
@@ -232,7 +237,7 @@ const Funding = (() => {
       );
       const [balance, decimals] = await Promise.all([token.balanceOf(owner), token.decimals()]);
       if (Number(decimals) !== source.decimals || balance < n)
-        throw Error('Check your source balance and token decimals.');
+        throw Error('There is not enough ' + source.symbol + ' in this wallet.');
       if (direct) {
         if (
           plan.kind !== 'derive' ||
@@ -266,11 +271,16 @@ const Funding = (() => {
           calls,
         };
         await prepareBatch(batch);
-        progress('Confirm the reviewed transfer in your wallet.');
+        progress('Confirm it in your wallet.');
         return { hash: await flushBatch('Transfer ' + source.symbol, batch) };
       }
-    } else if ((await s.provider.getBalance(owner)) <= n) throw Error('Leave enough native currency for gas.');
-    progress('Confirm the reviewed transfer in your wallet.');
+    } else {
+      const have = await s.provider.getBalance(owner);
+      if (have < n)
+        throw Error('You have ' + figure(String(have), source) + ', not ' + figure(input, source) + '.');
+      if (have === n) throw Error('Keep a little ' + source.symbol + ' for the network fee.');
+    }
+    progress('Confirm it in your wallet.');
     const gasLimit = ((await s.estimateGas(tx)) * 13n) / 10n;
     await checkOwner(plan);
     fresh();
@@ -282,7 +292,10 @@ const Funding = (() => {
     if (st.status === 'FAILED' || ['REFUNDED', 'PARTIAL'].includes(st.substatus)) {
       return {
         stopped: true,
-        text: 'Route ' + (st.substatus || st.status) + '. Check both networks before trying again.',
+        text:
+          'This did not arrive as planned (' +
+          (st.substatus || st.status).toLowerCase() +
+          '). Check both networks before you try again.',
       };
     }
     if (st.status !== 'DONE') return null;
@@ -299,7 +312,10 @@ const Funding = (() => {
       !matches(r.token?.address, norm(job.target)) ||
       raw(r.amount) < raw(job.floor)
     )
-      return { stopped: true, text: 'Delivery differs from the quote. Check the transaction before retrying.' };
+      return {
+        stopped: true,
+        text: 'What arrived is not what was quoted. Check the transaction before you try again.',
+      };
     return { hash: r.txHash, amount: r.amount };
   }
 
@@ -319,14 +335,14 @@ const Funding = (() => {
           (!r.delta.token || r.delta.token === 'USDC') &&
           ethers.parseUnits(r.delta.usdc || r.delta.amount || '0', 6) >= raw(job.floor),
       );
-      if (entry) return { done: true, text: 'Hyperliquid confirmed the USDC credit.' };
-      return { text: 'Route delivered. Waiting for a matching Hyperliquid ledger entry.' };
+      if (entry) return { done: true, text: 'It is in your Hyperliquid balance.' };
+      return { text: 'It arrived. Waiting for Hyperliquid to add it to your balance.' };
     }
     if (job.kind === 'derive') {
       const session = await deriveSession();
       if (!session && !manual)
         return {
-          text: 'Delivered to the Derive deposit address. Check credit with a wallet signature.',
+          text: 'It reached Derive. Sign a message to see it in your account.',
           auth: true,
         };
       const headers = await OPTV.deriveHeaders(job.owner, session?.w || (await signer()));
@@ -363,7 +379,7 @@ const Funding = (() => {
             '.',
         };
       }
-      return { text: 'Delivered to Derive. Account credit is still unverified.', auth: !session };
+      return { text: 'It reached Derive. Waiting for Derive to add it to your account.', auth: !session };
     }
     if (!isNative(job.target)) {
       // A bridge can settle its own leg without delivering the promised token to the user.
@@ -372,20 +388,17 @@ const Funding = (() => {
         if (!receipt) throw Error('Receipt pending');
         return receipt;
       }).catch(() => null);
-      if (!receipt) return { text: 'Route reports delivery. Waiting for a destination receipt.' };
+      if (!receipt) return { text: 'It arrived. Checking it on the network.' };
       if (!receivedTokens(receipt, job))
         return {
           stopped: true,
-          text: 'Destination receipt did not confirm the expected transfer. Check it before retrying.',
+          text: 'The network does not show what should have arrived. Check it before you try again.',
         };
     }
-    if (job.kind === 'withdraw') return { done: true, text: 'Withdrawal delivered to your wallet.' };
+    if (job.kind === 'withdraw') return { done: true, text: 'It is in your wallet.' };
     return {
       done: true,
-      text:
-        job.kind === 'lend'
-          ? 'Lending receipt tokens delivered to your wallet.'
-          : 'Wallet funded. Review the market and confirm the position separately.',
+      text: job.kind === 'lend' ? 'Deposited. It is under Your deposits.' : 'It is in your wallet.',
     };
   }
 
@@ -429,28 +442,111 @@ function fundMessage(text, cls = '') {
   $('fundStatus').className = cls;
 }
 function fundLock(locked) {
-  for (const id of ['fundChain', 'fundToken', 'fundAmt', 'fundGo']) $(id).disabled = locked;
+  for (const id of ['fundChain', 'fundToken', 'fundAmt', 'fundGo', 'fundMax']) $(id).disabled = locked;
+  // Open again, but not over something that still stands in the way.
+  if (!locked && !fund.quote && !fund.job) $('fundGo').disabled = $('fundGo').textContent !== 'Review route';
+}
+const fundSource = () => fund.tokens[$('fundToken').value];
+// What comes out, and where it lands. The place is there from the start, the amount once a route is found.
+function fundLands(value) {
+  const out = $('fundOut');
+  out.textContent = value || '0';
+  out.className = value ? '' : 'none';
+}
+function fundPlace({ kind, token, market }) {
+  const symbol = kind === 'lend' ? market.asset.symbol : token.symbol,
+    logo = assetLogo(symbol),
+    disc = discOf(logo),
+    place = {
+      hl: 'on Hyperliquid',
+      derive: 'on Derive',
+      lend: 'in ' + market?.protocol + ' on ' + chainLabel(token.chainId),
+    }[kind],
+    badge = !place && networkLogo(token.chainId);
+  const image = (src) => `<img src="${esc(src)}" alt="" referrerpolicy="no-referrer" data-token-logo>`;
+  $('fundWhere').innerHTML =
+    `<span class="mark"><span class="av asset-logo" aria-hidden="true" data-l="${esc(symbol[0].toUpperCase())}"${disc ? ` data-disc="${disc}"` : ''}>${image(logo)}</span>` +
+    (badge ? `<span class="av badge" aria-hidden="true" data-l="">${image(badge)}</span>` : '') +
+    `</span><span><b>${esc(symbol)}</b><small>${esc(place || 'on ' + chainLabel(token.chainId))}</small></span>`;
 }
 function fundReset() {
   ++fund.seq;
   fund.quote = null;
+  fundLands('');
   $('fundQuote').replaceChildren();
   $('fundHash').textContent = '';
-  $('fundGo').textContent = 'Review route';
-  $('fundGo').disabled = !fund.tokens.length;
-  fundMessage('');
+  fundCheck();
+}
+const units = (text, t) => {
+  try {
+    return ethers.parseUnits(text, t.decimals);
+  } catch {
+    return null;
+  }
+};
+const priceIn = (t) => {
+  const row = holding(fund.balances, t);
+  return row?.usd > 0 && row.amt > 0 ? row.usd / row.amt : assetPrice(assetOf(t.symbol));
+};
+// A coin that pays its own network fee: what has to stay behind.
+function feeOf(t) {
+  if (!isNative(t)) return 0n;
+  return units(keepFor(t.chainId, priceIn(t)).toFixed(Math.min(t.decimals, 9)), t);
+}
+const fundMost = (t) => (fund.have > feeOf(t) ? fund.have - feeOf(t) : 0n);
+// What stands in the way, the first thing first: enough money, then the network fee, then the smallest amount that works.
+function fundCheck() {
+  const t = fundSource(),
+    go = $('fundGo');
+  $('fundMax').hidden = !t || !(fund.have > 0n) || !fundMost(t);
+  if (!t) {
+    go.textContent = 'Review route';
+    go.disabled = true;
+    return fundMessage('');
+  }
+  const typed = units($('fundAmt').value.trim() || '0', t),
+    on = ' on ' + chainLabel(t.chainId),
+    { min, token } = fund.dest,
+    price = priceIn(t),
+    // In dollars, both sides can be compared before a route is asked for.
+    least = min && price > 0 ? +ethers.formatUnits(min, token.decimals) * assetPrice(assetOf(token.symbol)) : 0;
+  let label = 'Review route',
+    text = '';
+  // The line under the field already says how much there is.
+  $('fundBalance').className = typed && fund.have != null && typed > fund.have ? 'bad' : '';
+  if (typed == null || typed <= 0n) label = 'Enter an amount';
+  else if (fund.have != null && typed > fund.have) {
+    label = 'Not enough ' + t.symbol;
+  } else if (fund.have != null && typed > fund.have - feeOf(t)) {
+    label = 'Leave some for the fee';
+    text = 'Keep about ' + figure(feeOf(t), t, true) + on + ' for the network fee.';
+  } else if (least > 0 && +ethers.formatUnits(typed, t.decimals) * price < least * 0.98) {
+    label = 'Send more';
+    text = 'At least ' + figure(min, token, true) + ' has to arrive, about ' + money(least) + '.';
+  }
+  go.textContent = label;
+  go.disabled = label !== 'Review route';
+  fundMessage(text, text && 'bad');
 }
 function fundTokenChanged() {
-  fundReset();
-  const t = fund.tokens[$('fundToken').value];
+  const t = fundSource(),
+    row = t && holding(fund.balances, t);
+  const known = (balance) => {
+    fund.have = balance == null ? null : units(String(balance), t);
+    $('fundBalance').textContent = fund.have == null ? '' : 'You have ' + figure(fund.have, t);
+    if (fund.have === 0n) $('fundBalance').textContent = 'You have no ' + t.symbol + ' here';
+  };
+  fund.have = null;
   $('fundBalance').textContent = '';
+  $('fundUnit').textContent = t?.symbol || '';
+  if (t && row?.exact != null) known(row.exact);
+  fundReset();
   if (t)
     tokenBalance(t.chainId, t).then((balance) => {
-      if (balance != null && t === fund.tokens[$('fundToken').value])
-        $('fundBalance').textContent = 'Balance ' + quantity(balance);
+      if (balance == null || t !== fundSource()) return;
+      known(balance);
+      if (!fund.quote && !fund.sending && !fund.job) fundCheck();
     });
-  $('fundUnit').textContent = t?.symbol || '';
-  if (t) fundMessage(isNative(t) ? 'Leave enough native currency for gas.' : 'Source token · ' + t.address);
 }
 const fundVerified = (t) =>
   isNative(t) ||
@@ -468,7 +564,7 @@ function fundPrefill(t, initial) {
   if (!(wantUsd > 0)) return t.symbol === 'USDC' && fundVerified(t) ? initial : '';
   if (!(row?.usd > 0) || !(row.amt > 0)) return '';
   const price = row.usd / row.amt,
-    most = Math.max(0, row.amt - (isNative(t) ? (t.chainId === 1 ? 5 : 0.3) / price : 0)),
+    most = Math.max(0, row.amt - +ethers.formatUnits(feeOf(t), t.decimals)),
     amount = Math.min((wantUsd * 1.01 + 0.2) / price, most),
     digits = Math.min(t.decimals, 8);
   return amount > 0 ? String(Math.floor(amount * 10 ** digits) / 10 ** digits) : '';
@@ -508,7 +604,7 @@ async function fundChainChanged(initial = '', loaded) {
   try {
     const tokens = loaded || (await fundTokens(chain, fund.dest));
     if (seq !== fund.seq) return;
-    if (!tokens.length) throw Error('No source tokens available on this network.');
+    if (!tokens.length) throw Error('Nothing to send on this network.');
     fund.tokens = tokens;
     const selected =
       fundScore(tokens[0]) >= 0
@@ -521,7 +617,7 @@ async function fundChainChanged(initial = '', loaded) {
       fund.balances,
     );
     $('fundAmt').value = fundPrefill(selected, initial);
-    $('fundToken').disabled = $('fundAmt').disabled = false;
+    $('fundToken').disabled = $('fundAmt').disabled = $('fundMax').disabled = false;
     fundTokenChanged();
   } catch (e) {
     if (seq === fund.seq) fundMessage(e.message, 'bad');
@@ -540,7 +636,8 @@ async function openFunding(dest, initial = '') {
   fundReset();
   const seq = fund.seq;
   $('fundDialog').showModal();
-  $('fundTitle').textContent = (dest.wantUsd ? 'Get ' : 'Fund ') + dest.name;
+  $('fundTitle').textContent =
+    ({ wallet: 'Get ', lend: 'Deposit into ' }[dest.kind] || 'Add USDC to ') + dest.name;
   $('fundForm').hidden = false;
   $('fundHash').textContent = '';
   $('fundDismiss').hidden = true;
@@ -548,31 +645,38 @@ async function openFunding(dest, initial = '') {
   $('fundChain').textContent = 'Choose network';
   $('fundToken').textContent = 'Choose token';
   $('fundAmt').value = $('fundUnit').textContent = $('fundBalance').textContent = '';
+  fundPlace(dest);
+  const place = chainLabel(dest.token.chainId);
   $('fundTarget').textContent = dest.borrow
     ? 'You need ' +
-      Funding.amount(dest.min, dest.token) +
+      figure(dest.min, dest.token, true) +
       ' more on ' +
-      chainLabel(dest.token.chainId) +
+      place +
       ' to borrow ' +
       dest.borrow.amount +
       ' ' +
       dest.borrow.symbol +
-      '. Allow extra for network fees. Review the loan after delivery.'
+      '. The loan opens here again once it has arrived.'
     : dest.kind === 'hl'
-      ? 'Receive at least 5 USDC in your Hyperliquid perps account.'
+      ? 'Hyperliquid takes 5 USDC or more.'
       : dest.kind === 'derive'
-        ? 'Receive at least 10 USDC at your registered Ethereum deposit address. Derive credits your account after settlement.'
+        ? 'Derive takes 10 USDC or more.'
         : dest.kind === 'lend'
-          ? 'Receive lending shares for ' + dest.token.symbol + ' on ' + chainLabel(dest.token.chainId) + '.'
-          : dest.wantUsd
-            ? 'It arrives in your wallet. Come back here to continue.'
-            : 'Receive ' +
-              dest.token.symbol +
-              ' in your wallet on ' +
-              chainLabel(dest.token.chainId) +
-              '. Review and sign the position separately. You may need destination gas.';
+          ? 'It is swapped to ' + dest.market.asset.symbol + ' and deposited in one go.'
+          : dest.missing
+            ? 'You need ' +
+              figure(
+                ethers.parseUnits(dest.missing.toFixed(dest.token.decimals), dest.token.decimals),
+                dest.token,
+                true,
+              ) +
+              ' more on ' +
+              place +
+              '. It arrives in your wallet, and you go on here.'
+            : 'It arrives as ' + dest.token.symbol + ' in your wallet on ' + place + '.';
+  readGas(() => fundSource() && !fund.quote && !fund.sending && !fund.job && fundCheck());
   fundLock(true);
-  fundMessage('Checking wallet balances…');
+  fundMessage('Looking at your wallet…');
   const owner = terminalState.account;
   try {
     if (!sw.chains.length) sw.chains = supportedChains(await lifi('/chains', { chainTypes: 'EVM' }));
@@ -583,7 +687,7 @@ async function openFunding(dest, initial = '') {
     );
     if (seq !== fund.seq) return;
     const networks = sw.chains.filter((c) => c.chainType === 'EVM' && c.diamondAddress && c.id !== 1337);
-    if (!networks.length) throw Error('No supported source networks found.');
+    if (!networks.length) throw Error('No network to send from was found.');
     const balances = await walletBalances(current);
     if (seq !== fund.seq || terminalState.account !== owner) return;
     fund.balances = balances;
@@ -629,34 +733,44 @@ async function openFunding(dest, initial = '') {
 }
 
 function showFundQuote(quote) {
-  const { plan, estimate, tool, direct } = quote,
-    t = plan.target;
-  const gas = (estimate.gasCosts || []).reduce((s, g) => s + Number(g.amountUSD || 0), 0);
-  const cost = Number(estimate.fromAmountUSD) - Number(estimate.toAmountUSD);
-  const eta = estimate.executionDuration ? Math.ceil(estimate.executionDuration) + 's estimated' : 'Timing varies';
+  const { plan, estimate, direct } = quote,
+    t = plan.target,
+    from = Number(estimate.fromAmountUSD),
+    gas = (estimate.gasCosts || []).reduce((s, g) => s + Number(g.amountUSD || 0), 0),
+    cost = direct ? 0 : from - Number(estimate.toAmountUSD) + gas,
+    seconds = Math.ceil(estimate.executionDuration || 0),
+    share = from > 0 ? cost / from : 0;
+  const count = (value) => figure(value, t).slice(0, -t.symbol.length - 1);
+  fundLands(count(estimate.toAmount));
   const fact = (label, value) => '<div><dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd></div>';
   $('fundQuote').innerHTML =
     '<dl class="facts">' +
-    fact('Expected', Funding.amount(estimate.toAmount, t)) +
-    fact('Minimum received', Funding.amount(estimate.toAmountMin, t)) +
-    fact('Network gas', gas ? money(gas) + ' est.' : 'See wallet') +
-    fact('Fees & price impact', Number.isFinite(cost) ? money(Math.max(0, cost)) + ' est.' : 'See wallet') +
+    fact('At least', count(estimate.toAmountMin)) +
+    fact('Total cost', !Number.isFinite(cost) ? 'See wallet' : cost < 0.01 ? 'Under $0.01' : money(cost)) +
+    fact(
+      'Takes about',
+      !seconds
+        ? 'a few minutes'
+        : seconds < 60
+          ? seconds + (seconds === 1 ? ' second' : ' seconds')
+          : Math.round(seconds / 60) + ' min',
+    ) +
     '</dl>';
-  $('fundHash').textContent = 'Recipient · ' + plan.receiver;
-  fundMessage(
-    tool +
-      ' · ' +
-      eta +
-      (direct ? '' : ' · 0.5% slippage limit') +
-      '. Approval gas and venue settlement time are separate.',
-  );
+  const to = !Funding.matches(plan.receiver, plan.owner)
+    ? 'your Derive deposit address, ' + plan.receiver
+    : (plan.kind === 'hl' ? 'your Hyperliquid balance, ' : 'your own wallet, ') + shortAddress(plan.receiver);
+  $('fundHash').textContent =
+    (direct ? 'Goes to ' : 'Goes through ' + (quote.q.toolDetails?.name || quote.tool) + ' to ') + to + '.';
+  // On a small amount the fees can be most of it.
+  if (share > 0.03) fundMessage('Fees take ' + Math.round(share * 100) + '% of this amount.', 'bad');
+  else fundMessage('');
   $('fundGo').textContent = 'Confirm ' + Funding.amount(plan.input, plan.source);
 }
 
 async function fundAction() {
   if (fund.job?.done && fund.job.borrow) {
     if (Funding.matches(fund.job.owner, terminalState.account) && reviewBorrow(fund.job)) dismissFunding(fund.job);
-    else fundMessage('Loan unavailable. Check the wallet and current markets.', 'bad');
+    else fundMessage('The loan you picked is gone. Choose another one.', 'bad');
     return;
   }
   if (fund.job) return checkFunding(true);
@@ -664,14 +778,15 @@ async function fundAction() {
   const seq = fund.seq,
     owner = terminalState.account;
   if (!owner || terminalState.busy || terminalState.batch || FORK)
-    return fundMessage('Connect a mainnet wallet and finish other wallet actions first.', 'bad');
+    return fundMessage('Finish what is open in your wallet first.', 'bad');
   fundLock(true);
   try {
     if (!fund.quote) {
-      const source = fund.tokens[$('fundToken').value];
+      const source = fundSource();
       const input = ethers.parseUnits($('fundAmt').value.trim(), source.decimals);
-      if (input <= 0n) throw Error('Enter a positive source amount.');
-      fundMessage('Checking the destination and finding a route…');
+      if (input <= 0n) throw Error('Enter an amount.');
+      $('fundGo').textContent = 'Finding a route';
+      fundMessage('');
       const quote = await Funding.route(source, fund.dest, String(input), owner);
       if (seq !== fund.seq || !Funding.matches(owner, terminalState.account)) return;
       fund.quote = quote;
@@ -680,7 +795,8 @@ async function fundAction() {
     }
     fund.sending = true;
     const quote = fund.quote;
-    fundMessage('Confirm in your wallet…');
+    fundMessage('');
+    $('fundGo').textContent = 'Confirm in your wallet';
     const tx = await Funding.execute(quote, fundMessage);
     fund.quote = null;
     trackFundingTransaction(quote, tx);
@@ -688,7 +804,11 @@ async function fundAction() {
     if (seq === fund.seq) {
       fundReset();
       fundLock(false);
-      fundMessage(e.shortMessage || e.message, 'bad');
+      const text = userError(e);
+      fundMessage(
+        /no available quotes|no route/i.test(text) ? 'No route for this. Try another amount or token.' : text,
+        'bad',
+      );
     }
   } finally {
     fund.sending = false;
@@ -713,8 +833,15 @@ function trackFundingTransaction(quote, tx) {
     floor: quote.estimate.toAmountMin,
     tool: quote.tool,
     direct: !!quote.direct,
-    text: 'Submitted. Waiting for delivery. You can close this panel and reopen tracking.',
+    text: 'On its way. You can close this window.',
   };
+  const sent = spoken(ethers.formatUnits(plan.input, plan.source.decimals)) + ' ' + plan.source.symbol,
+    venue = { hl: 'Hyperliquid', derive: 'Derive' }[plan.kind];
+  acted(
+    venue || (quote.direct ? 'Transfer' : quote.q.toolDetails?.name || quote.tool),
+    venue ? 'Added ' + sent : 'Sent ' + sent + ' to ' + chainLabel(plan.target.chainId),
+    { chainId: plan.source.chainId, hash: tx.hash, logo: venue ? undefined : quote.q?.toolDetails?.logoURI },
+  );
   saveFunding();
   void checkFunding();
 }
@@ -739,7 +866,7 @@ function saveFunding() {
         : 'Track funding';
   $('fundForm').hidden = true;
   $('fundTitle').textContent = j.name;
-  $('fundHash').textContent = 'Source · ' + j.hash + (j.arrival ? '  Destination · ' + j.arrival.hash : '');
+  $('fundHash').textContent = 'Sent in ' + j.hash + (j.arrival ? ', arrived in ' + j.arrival.hash : '');
   const review = j.done && j.borrow && !j.stopped;
   $('fundGo').hidden = !review && !!(j.done || j.stopped);
   $('fundGo').disabled = fund.checking;
@@ -749,9 +876,9 @@ function saveFunding() {
   let amount = '';
   if (j.arrival) {
     try {
-      amount = Funding.amount(j.arrival.amount, j.target) + ' · ';
+      amount = figure(j.arrival.amount, j.target) + ' arrived. ';
     } catch {
-      fundMessage('Saved transfer amount unavailable. Check the transaction hash before sending again.', 'bad');
+      fundMessage('The amount could not be read. Check the transaction before you send again.', 'bad');
       return;
     }
   }
@@ -770,11 +897,16 @@ async function checkFunding(manual = false) {
         if (Number(await walletProvider().request({ method: 'eth_chainId' })) !== j.from)
           throw Error('Return to Ethereum to verify the transfer.');
         const receipt = await new ethers.BrowserProvider(walletProvider()).getTransactionReceipt(j.hash);
-        if (receipt?.status === 0) Object.assign(j, { stopped: true, text: 'Transfer reverted.' });
+        if (receipt?.status === 0)
+          Object.assign(j, { stopped: true, text: 'The transfer failed. Nothing was sent.' });
         if (receipt?.status === 1) {
           const paid = Funding.receivedTokens(receipt, j);
           if (paid) j.arrival = { hash: j.hash, amount: j.floor };
-          else Object.assign(j, { stopped: true, text: 'Receipt did not confirm the expected USDC transfer.' });
+          else
+            Object.assign(j, {
+              stopped: true,
+              text: 'The network does not show the USDC transfer. Check it before you try again.',
+            });
         }
       } else {
         const st = await lifi('/status', {
@@ -786,7 +918,7 @@ async function checkFunding(manual = false) {
         const arrival = Funding.delivered(j, st);
         if (arrival?.stopped) Object.assign(j, arrival);
         else if (arrival) j.arrival = arrival;
-        else j.text = 'Waiting for destination delivery. Do not resend.';
+        else j.text = 'Still on its way. Do not send it again.';
       }
     }
     if (j.arrival && fund.job === j && Funding.matches(terminalState.account, j.owner)) {
@@ -794,9 +926,9 @@ async function checkFunding(manual = false) {
     }
   } catch (e) {
     j.text =
-      (j.arrival ? 'Transfer delivered. Credit unverified. ' : 'Transfer unverified. ') +
+      (j.arrival ? 'It arrived, but could not be checked. ' : 'Its status could not be read. ') +
       (e.shortMessage || e.message) +
-      ' Do not resend.';
+      ' Do not send it again.';
   } finally {
     fund.checking = false;
     if (fund.job === j) {
@@ -864,7 +996,7 @@ $('fundDismiss').onclick = async () => {
       !j.stopped &&
       !(await reviewAction(
         'Stop tracking?',
-        'The transfer continues after you stop tracking. Save the transaction hash before continuing.',
+        'The transfer goes on without this window. Copy the transaction number first if you want to look it up later.',
         'Stop tracking',
       )))
   )
@@ -883,11 +1015,16 @@ function dismissFunding(j) {
 }
 $('fundChain').onchange = () => fundChainChanged();
 $('fundToken').onchange = () => {
-  const t = fund.tokens[$('fundToken').value];
+  const t = fundSource();
   $('fundAmt').value = t && fund.dest.wantUsd ? fundPrefill(t, '') : '';
   fundTokenChanged();
 };
 $('fundAmt').oninput = fundReset;
+$('fundMax').onclick = () => {
+  const t = fundSource();
+  $('fundAmt').value = ethers.formatUnits(fundMost(t), t.decimals).replace(/\.0$/, '');
+  fundReset();
+};
 restoreFunding();
 
 export { openFunding, Funding, restoreFunding, fund, trackFundingTransaction };

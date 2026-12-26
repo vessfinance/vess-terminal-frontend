@@ -1,5 +1,7 @@
+import { acted, spoken } from './activity.js';
 import { setPicker, tokenChoice, networkChoice } from './picker.js';
 import { ethers } from 'ethers';
+import { figure } from './assets.js';
 import { Funding, fund, trackFundingTransaction } from './funding.js';
 import { OPTV } from './optvenues.js';
 import { signer, walletProvider, connect } from './wallet.js';
@@ -9,7 +11,7 @@ import { deriveSession, deriveReady } from './options.js';
 import { HL } from './hl.js';
 import { withRpc, reviewAction, mapBounded, deadline } from './runtime.js';
 import { HL_BRIDGE } from './perps.js';
-import { chainOf, isNative, loadTokens, sw, supportedChains, lifi } from './swap.js';
+import { chainOf, isNative, loadTokens, sw, supportedChains, lifi, tokenBalance } from './swap.js';
 import { $, features } from './shared.js';
 
 // Exchanges pay the connected owner first. A second, separately reviewed route can only spend that payout.
@@ -46,7 +48,7 @@ const Payout = (() => {
   async function ownerWallet(job) {
     const wallet = await signer();
     if (FORK || !equal(terminalState.account, job.owner) || !equal(await wallet.getAddress(), job.owner))
-      throw Error('Reconnect the original owner wallet.');
+      throw Error('Connect the wallet you started with.');
     return wallet;
   }
   async function readDerive(job, method, params, manual = true) {
@@ -72,7 +74,8 @@ const Payout = (() => {
     const sub = await readDerive(job, 'private/get_subaccount', { subaccount_id: job.sub });
     if (sub.subaccount_id !== job.sub || (sub.wallet && !equal(sub.wallet, job.owner)))
       throw Error('Derive subaccount ownership could not be verified.');
-    if (sub.is_under_liquidation) throw Error('Cannot withdraw from a subaccount in liquidation.');
+    if (sub.is_under_liquidation)
+      throw Error('This Derive account is being closed out, so nothing can be taken out.');
     const balance = sub.collaterals.find((c) => c.asset_name === 'USDC')?.amount || '0';
     return ethers.parseUnits(balance, 18) / 10n ** 12n;
   }
@@ -83,7 +86,7 @@ const Payout = (() => {
 
   async function submit(job, sent) {
     if (BigInt(job.input) > (await available(job)))
-      throw Error('The available balance has changed. Review a smaller withdrawal.');
+      throw Error('There is less to take out now. Try a smaller amount.');
     job.block = await providerCall(job.source.chainId, (p) => p.getBlockNumber());
     const wallet = await ownerWallet(job);
     job.at = Date.now();
@@ -106,7 +109,7 @@ const Payout = (() => {
       const headers = await OPTV.deriveHeaders(job.owner, wallet);
       await ownerWallet(job);
       if (params.signature_expiry_sec * 1000 <= Date.now())
-        throw Error('Signature expired. Review the withdrawal again.');
+        throw Error('That took a while. Check the amounts again.');
       sent();
       const result = await OPTV.deriveCall('private/withdraw', { ...params, signature }, headers);
       if (!result.op_uuid) throw Error('Missing Derive withdrawal reference.');
@@ -207,7 +210,8 @@ const Payout = (() => {
   return { source, decimal, direct, hlAction, deriveParams, available, submit, findPayment, deriveSettlement };
 })();
 
-const wd = { seq: 0, locked: false, job: null, sources: [], tokens: [] };
+const HL_FEE = 1_000_000n;
+const wd = { seq: 0, have: null, locked: false, job: null, sources: [], tokens: [] };
 const wdKey = (owner) => 'vess-withdraw-v1:' + owner.toLowerCase();
 const wdName = (id) => chainOf(id)?.name || chainLabel(id);
 const wdSource = () => (wd.venue === 'wallet' ? wd.sources[Number($('wdSub').value)] : Payout.source(wd.venue));
@@ -220,38 +224,91 @@ function wdLock(locked) {
   wd.locked = locked;
   for (const el of $('wdForm').querySelectorAll('button.sel, input:not([type=search])')) el.disabled = locked;
   $('wdGo').disabled = $('wdClose').disabled = $('wdStop').disabled = locked;
+  if (!locked) wdGate();
+}
+// What stands in the way of this amount, the first thing first.
+function wdGate() {
+  if (wd.job || wd.review || wd.quote || !wdSource()) return;
+  const source = wdSource(),
+    ready = wd.venue === 'wallet' ? 'Review route' : 'Review withdrawal';
+  let typed = 0n;
+  try {
+    typed = ethers.parseUnits($('wdAmount').value.trim() || '0', source.decimals);
+  } catch {
+    /* not a number yet */
+  }
+  const over = wd.have != null && typed > wd.have,
+    label =
+      typed <= 0n
+        ? 'Enter an amount'
+        : over
+          ? 'Not enough ' + source.symbol
+          : wd.venue === 'hl' && typed <= HL_FEE
+            ? 'Take out more than the fee'
+            : ready;
+  $('wdGo').textContent = label;
+  $('wdGo').disabled = label !== ready || !wdTarget();
+  $('wdAvailable').className = over ? 'bad' : '';
+}
+async function wdBalance() {
+  const { venue } = wd,
+    owner = terminalState.account,
+    source = wdSource();
+  // Derive only says it after a signature.
+  if (venue === 'derive') return;
+  const have = await (
+    venue === 'hl'
+      ? Payout.available({ venue, owner })
+      : tokenBalance(source.chainId, source, true).then((b) =>
+          b == null ? null : ethers.parseUnits(b, source.decimals),
+        )
+  ).catch(() => null);
+  if (
+    owner !== terminalState.account ||
+    venue !== wd.venue ||
+    source !== wdSource() ||
+    wd.quote ||
+    wd.review ||
+    wd.job
+  )
+    return;
+  wd.have = have;
+  if (!wd.locked) wdReset();
 }
 function wdReset() {
   wd.review = wd.quote = null;
   $('wdReview').replaceChildren();
-  $('wdGo').textContent = wd.venue === 'wallet' ? 'Review route' : 'Review withdrawal';
   const from = wdSource(),
     to = wdTarget();
   $('wdUnit').textContent = from.symbol;
   $('wdAvailable').textContent =
     wd.venue === 'hl'
-      ? 'Main balance · 1 USDC withdrawal fee.'
+      ? (wd.have == null ? '' : 'You can take out ' + figure(String(wd.have), from) + '. ') +
+        'Hyperliquid keeps 1 USDC of every withdrawal.'
       : wd.venue === 'derive'
-        ? 'Only the owner wallet can sign. Derive also checks margin requirements.'
-        : 'Only tokens already in your wallet are available. Locked positions stay open.';
+        ? 'What your open positions need stays on Derive.'
+        : (wd.have == null ? '' : 'You have ' + figure(String(wd.have), from) + '. ') +
+          'Open positions are not touched.';
   $('wdPath').textContent = !to
     ? ''
     : wd.venue === 'wallet'
-      ? wdName(from.chainId) + ' → ' + wdName(to.chainId)
+      ? 'From ' + wdName(from.chainId) + ' to ' + wdName(to.chainId) + '.'
       : Payout.direct({ source: from, target: to })
-        ? 'Direct withdrawal to your wallet on ' + wdName(from.chainId) + '.'
-        : 'First receive USDC on ' +
+        ? ''
+        : 'It arrives as USDC on ' +
           wdName(from.chainId) +
-          '. Then confirm a fresh route to ' +
+          ' first. From there you send it on to ' +
           wdName(to.chainId) +
-          ' in Vess. You’ll need gas on ' +
-          wdName(from.chainId) +
-          '.';
+          ', which takes a little ETH for the network fee.';
   $('wdAddress').textContent =
-    'Your wallet · ' +
-    terminalState.account +
-    (to ? ' · Receive token ' + (isNative(to) ? 'native' : to.address) : '');
+    'Goes to your own wallet, ' +
+    terminalState.account.slice(0, 6) +
+    '…' +
+    terminalState.account.slice(-4) +
+    (to ? ', on ' + wdName(to.chainId) : '') +
+    '.';
   wdMessage('');
+  wdGate();
 }
 
 async function wdTokens() {
@@ -262,7 +319,7 @@ async function wdTokens() {
   $('wdToken').disabled = true;
   wdReset();
   $('wdGo').disabled = true;
-  wdMessage('Loading destination tokens…');
+  wdMessage('Loading tokens…');
   try {
     const source = wdSource();
     const nativePayout = id === source.chainId && wd.venue !== 'wallet';
@@ -280,7 +337,7 @@ async function wdTokens() {
     if (nativePayout) {
       wd.tokens = [source, ...wd.tokens.filter((t) => !Funding.matches(t.address, source.address))];
     }
-    if (!wd.tokens.length) throw Error('No tokens available. Choose another network.');
+    if (!wd.tokens.length) throw Error('No tokens here. Choose another network.');
     setPicker(
       $('wdToken'),
       wd.tokens.map((t, i) => tokenChoice(t, i, t === source || t.verificationStatus === 'verified')),
@@ -288,7 +345,6 @@ async function wdTokens() {
     );
     $('wdToken').disabled = false;
     wdReset();
-    $('wdGo').disabled = false;
   } catch (e) {
     if (wd.seq === seq) wdMessage(e.message, true);
   }
@@ -310,6 +366,7 @@ async function openWithdrawal(venue, sources = []) {
   const seq = ++wd.seq,
     owner = terminalState.account;
   wd.venue = venue;
+  wd.have = null;
   wd.sources = sources;
   wd.tokens = [];
   $('wdDialog').showModal();
@@ -322,7 +379,7 @@ async function openWithdrawal(venue, sources = []) {
         ? 'Withdraw from Derive'
         : 'Move wallet funds';
   $('wdSubRow').hidden = venue === 'hl' || (venue === 'wallet' && sources.length === 1);
-  $('wdSubRow').querySelector('label').textContent = venue === 'derive' ? 'Derive subaccount' : 'Wallet token';
+  $('wdSubRow').querySelector('label').textContent = venue === 'derive' ? 'Derive account' : 'Token';
   $('wdFeeRow').hidden = venue !== 'derive';
   if (sources.length)
     setPicker(
@@ -345,8 +402,8 @@ async function openWithdrawal(venue, sources = []) {
       const result = await OPTV.deriveCall('public/get_subaccounts', { wallet: owner });
       if (seq !== wd.seq) return;
       if (!Funding.matches(result.wallet, owner) || !result.subaccount_ids?.length)
-        throw Error('No Derive subaccounts found for this wallet.');
-      const choices = result.subaccount_ids.map((id) => ({ value: id, label: 'Subaccount ' + id }));
+        throw Error('This wallet has no Derive account yet.');
+      const choices = result.subaccount_ids.map((id) => ({ value: id, label: 'Account ' + id }));
       setPicker($('wdSub'), choices, choices[0].value);
       // Public margin data only. Withdrawal review still verifies spendable USDC separately.
       const revision = terminalState.walletRevision;
@@ -373,13 +430,14 @@ async function openWithdrawal(venue, sources = []) {
       });
     }
     const chains = sw.chains.filter((c) => c.chainType === 'EVM' && c.diamondAddress && c.id !== 1337);
-    if (!chains.length) throw Error('No destination networks available.');
+    if (!chains.length) throw Error('No network to send to was found.');
     setPicker(
       $('wdChain'),
       chains.map(networkChoice),
       venue === 'wallet' && wdSource().chainId !== 8453 ? 8453 : wdSource().chainId,
     );
     wdLock(false);
+    void wdBalance();
     await wdTokens();
   } catch (e) {
     if (seq === wd.seq) {
@@ -403,19 +461,19 @@ function wdSummary(job, quote) {
   const gas = e?.gasCosts?.reduce((sum, g) => sum + Number(g.amountUSD || 0), 0);
   $('wdReview').innerHTML =
     '<dl class="facts">' +
-    fact('From balance', Funding.amount(job.input, job.source)) +
+    fact('You take out', figure(job.input, job.source)) +
     (job.venue === 'wallet'
       ? ''
       : fact(
-          job.venue === 'derive' && !job.paid ? 'Exchange fee cap' : 'Exchange fee',
-          Funding.amount(job.paid ? String(BigInt(job.input) - BigInt(job.net)) : job.fee, job.source),
+          job.venue === 'derive' && !job.paid ? 'Fee, at most' : 'Fee',
+          figure(job.paid ? String(BigInt(job.input) - BigInt(job.net)) : job.fee, job.source),
         )) +
     (quote
-      ? fact('Expected', Funding.amount(e.toAmount, job.target)) +
-        fact('Minimum received', Funding.amount(e.toAmountMin, job.target)) +
-        fact('Route', quote.tool) +
-        fact('Network gas', gas ? money(gas) + ' est.' : 'See wallet')
-      : fact('Receive at least', Funding.amount(job.net, job.source))) +
+      ? fact('You get', 'About ' + figure(e.toAmount, job.target)) +
+        fact('At least', figure(e.toAmountMin, job.target)) +
+        fact('Through', quote.q?.toolDetails?.name || quote.tool) +
+        fact('Network fee', !gas ? 'See wallet' : gas < 0.01 ? 'Under $0.01' : money(gas))
+      : fact('You get', figure(job.net, job.source))) +
     '</dl>';
 }
 
@@ -430,13 +488,14 @@ function wdSave(job) {
   $('wdForm').hidden = true;
   $('wdReview').replaceChildren();
   $('wdPath').textContent =
-    Funding.amount(job.input, job.source) + ' → ' + job.target.symbol + ' on ' + wdName(job.target.chainId);
+    figure(job.input, job.source) + ' to ' + job.target.symbol + ' on ' + wdName(job.target.chainId) + '.';
   $('wdAddress').textContent =
-    'Your wallet · ' +
-    job.owner +
-    ' · Receive token ' +
-    job.target.address +
-    (job.paid ? ' · Payout ' + job.paid : job.operation ? ' · Reference ' + job.operation : '');
+    'Goes to your own wallet, ' +
+    job.owner.slice(0, 6) +
+    '…' +
+    job.owner.slice(-4) +
+    '.' +
+    (job.paid ? ' Paid in ' + job.paid : job.operation ? ' Reference ' + job.operation : '');
   $('wdStop').hidden = false;
   $('wdGo').hidden = !!job.paid && Payout.direct(job);
   $('wdStop').textContent = job.paid ? 'Dismiss' : 'Stop tracking';
@@ -447,11 +506,11 @@ function wdSave(job) {
       : 'Check status';
   wdMessage(
     job.paid
-      ? Funding.amount(job.net, job.source) +
-          ' received on ' +
+      ? figure(job.net, job.source) +
+          ' arrived on ' +
           wdName(job.source.chainId) +
-          (Payout.direct(job) ? '.' : '. Review the next step to finish delivery.')
-      : 'Waiting for the exchange payout. Do not resubmit.',
+          (Payout.direct(job) ? '.' : '. One more step sends it on.')
+      : 'On its way. This can take a few minutes. Do not do it again.',
   );
 }
 
@@ -460,7 +519,7 @@ async function wdCheck(manual = false) {
   if (!job || wd.locked || job.paid || !Funding.matches(job.owner, terminalState.account)) return;
   clearTimeout(wd.timer);
   wdLock(true);
-  wdMessage('Checking settlement…');
+  wdMessage('Checking…');
   try {
     await wdNetworks();
     job.paid = await Payout.findPayment(job, manual);
@@ -502,8 +561,8 @@ async function wdAction() {
   if (wd.locked || $('wdGo').disabled) return;
   if (wd.job && !wd.job.paid) return wdCheck(true);
   if (terminalState.busy || terminalState.batch || FORK || !terminalState.account)
-    return wdMessage('Connect a mainnet wallet and finish pending wallet actions first.', true);
-  if (fund.job) return wdMessage('Review and dismiss the existing transfer in the tracker first.', true);
+    return wdMessage('Finish what is open in your wallet first.', true);
+  if (fund.job) return wdMessage('Another transfer is still being tracked. Close that one first.', true);
   const owner = terminalState.account;
   wdLock(true);
   try {
@@ -512,13 +571,12 @@ async function wdAction() {
       const input = wd.job?.net || String(Payout.decimal($('wdAmount').value.trim(), source.decimals));
       const job = wd.job || { source, target: wdTarget(), input, net: input, fee: '0', owner, venue: 'wallet' };
       if (!wd.quote) {
-        if (Payout.direct(job))
-          throw Error('The token is already available in this wallet. Choose another network or token.');
-        wdMessage('Refreshing route…');
+        if (Payout.direct(job)) throw Error('It is already in this wallet. Choose another network or token.');
+        wdMessage('Finding a route…');
         await wdNetworks();
         wd.quote = await wdRoute(job);
         wdSummary(job, wd.quote);
-        wdMessage('Confirm the transfer in your wallet. Slippage limit 0.5%. Approval gas is separate.');
+        wdMessage('');
         $('wdGo').textContent = 'Confirm transfer';
         return;
       }
@@ -534,8 +592,8 @@ async function wdAction() {
       const source = wdSource(),
         target = wdTarget();
       const input = Payout.decimal($('wdAmount').value.trim(), 6);
-      const fee = wd.venue === 'hl' ? 1000000n : Payout.decimal($('wdFee').value.trim(), 6);
-      if (fee >= input || fee >= 1000000000n) throw Error('Check the fee and withdraw more than the fee.');
+      const fee = wd.venue === 'hl' ? HL_FEE : Payout.decimal($('wdFee').value.trim(), 6);
+      if (fee >= input || fee >= 1000000000n) throw Error('Take out more than the fee.');
       const job = {
         owner,
         venue: wd.venue,
@@ -546,18 +604,18 @@ async function wdAction() {
         fee: String(fee),
         net: String(input - fee),
       };
-      wdMessage('Checking available collateral and destination…');
+      wdMessage('Checking what you can take out…');
       const available = await Payout.available(job);
       $('wdAvailable').textContent =
-        (job.venue === 'hl' ? 'Available · ' : 'Collateral before margin checks · ') +
-        Funding.amount(available, source);
-      if (input > available) throw Error('Insufficient USDC. Funds used for margin may be unavailable.');
+        (job.venue === 'hl' ? 'You can take out ' : 'You have ') + figure(available, source) + '.';
+      if (input > available)
+        throw Error('You have ' + figure(available, source) + ' free. The rest backs your open positions.');
       const quote = Payout.direct(job) ? null : await wdRoute(job);
       wdSummary(job, quote);
       wdMessage(
         quote
-          ? 'Estimate only. You’ll review the final route after payout. If it becomes unavailable, the USDC stays in your wallet.'
-          : 'Confirm the withdrawal to your own wallet. Settlement can take several minutes.',
+          ? 'An estimate. You confirm the final amount once the USDC is in your wallet.'
+          : 'It can take a few minutes.',
       );
       job.reviewed = Date.now();
       wd.review = job;
@@ -565,15 +623,19 @@ async function wdAction() {
       return;
     }
     const job = wd.review;
-    if (Date.now() - job.reviewed > 90000) throw Error('Review a fresh withdrawal estimate.');
+    if (Date.now() - job.reviewed > 90000) throw Error('That took a while. Check the amounts again.');
     if (!Funding.matches(job.owner, owner)) throw Error('Wallet changed.');
     if (job.venue === 'derive') {
       job.net = null; // wait for the actual exchange fee before quoting a bridge
       await switchChain(1);
     }
-    wdMessage('Confirm the withdrawal with your owner wallet…');
+    wdMessage('Confirm it in your wallet.');
     await Payout.submit(job, () => wdSave(job));
     wdSave(job);
+    acted(
+      job.venue === 'hl' ? 'Hyperliquid' : 'Derive',
+      'Withdrew ' + spoken(ethers.formatUnits(job.input, job.source.decimals)) + ' ' + job.source.symbol,
+    );
     wdSchedule(job);
   } catch (e) {
     wd.quote = wd.review = null;
@@ -586,7 +648,7 @@ async function wdAction() {
     else wdSave(wd.job);
     const msg =
       e.code === 'ACTION_REJECTED' || e.code === 4001 ? 'Wallet request cancelled.' : e.shortMessage || e.message;
-    wdMessage((wd.job && !wd.job.paid ? 'Status unknown. Do not resubmit. ' : '') + msg, true);
+    wdMessage((wd.job && !wd.job.paid ? 'Its status could not be read. Do not do it again. ' : '') + msg, true);
   } finally {
     wdLock(false);
     if (!Funding.matches(owner, terminalState.account)) restoreWithdrawal();
@@ -636,7 +698,12 @@ $('wdDialog').onclose = () => {
   else if (wd.job) wdSave(wd.job);
 };
 $('wdGo').onclick = wdAction;
-$('wdAmount').oninput = $('wdFee').oninput = $('wdSub').onchange = $('wdToken').onchange = wdReset;
+$('wdAmount').oninput = $('wdFee').oninput = $('wdToken').onchange = wdReset;
+$('wdSub').onchange = () => {
+  wd.have = null;
+  wdReset();
+  void wdBalance();
+};
 $('wdChain').onchange = wdTokens;
 $('wdTrack').onclick = () => $('wdDialog').showModal();
 $('hlWithdraw').onclick = () => openWithdrawal('hl');

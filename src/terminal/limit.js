@@ -1,3 +1,4 @@
+import { acted, spoken } from './activity.js';
 import { ethers } from 'ethers';
 import { approve, ERC20, log, same, send, switchChain } from './app.js';
 import { wethOn as knownWeth } from './leverage.js';
@@ -9,6 +10,7 @@ import { chainOf, fmtAmt, isNative, renderSwap, sw, tokenBalance } from './swap.
 import { flushBatch, openBatch } from './transactions.js';
 import { signer } from './wallet.js';
 import { $ } from './shared.js';
+import { figure } from './assets.js';
 
 // Limit orders rest at KyberSwap. The wallet signs a message, the tokens stay in the wallet, and whoever fills the order
 // pays the gas. Placing and cancelling are free. Everything that is signed is checked here first.
@@ -239,8 +241,7 @@ export async function placeOrder() {
     ]);
     // Every open order of this token shares one approval, and has to be covered by it.
     const promised = BigInt(active.activeMakingAmount || 0);
-    if (held < making && !isNative(from.token))
-      throw Error(`You have ${ethers.formatUnits(held, give.decimals)} ${give.symbol}.`);
+    if (held < making && !isNative(from.token)) throw Error(`You have ${figure(held, give)}.`);
     const allowed = await token.allowance(owner, LIMIT_CONTRACT);
     if (held < making || allowed < promised + making) {
       await openBatch(chainId, s);
@@ -276,6 +277,7 @@ export async function placeOrder() {
     await ask('/write/api/v1/orders', { ...order, salt: data.message.salt, signature });
     terminalState.busy = false;
     sw.bal = {};
+    acted('KyberSwap', `Limit order to sell ${spoken(text)} ${give.symbol} for ${get.symbol}`);
     log(`Order placed. ${fmtAmt(+text)} ${give.symbol} stays in your wallet until it fills.`, 'ok');
     limit.touched = false;
     limit.at = 0;
@@ -317,6 +319,7 @@ async function cancelOrder(o) {
       0,
       ...(done.orders || []).map((x) => (x.operatorSignatureExpiredAt || 0) * 1000 - Date.now()),
     );
+    acted('KyberSwap', 'Cancelled a limit order');
     log(wait > 0 ? `Cancelling. It is final in ${Math.ceil(wait / 60000)} min.` : 'Order cancelled.', 'ok');
     limit.orders = limit.orders.filter((x) => x !== o);
     limit.at = 0;

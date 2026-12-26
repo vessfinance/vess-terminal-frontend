@@ -41,7 +41,7 @@ export default function Markets({ id, title, why, columns, rows, chosen, tools, 
         )}
         <div className="tools">{tools}</div>
       </div>
-      <p className="why">{loading ? <Bone w="17em" /> : why}</p>
+      <p className="why">{loading ? <Bone w="17em" /> : why || '\u00a0'}</p>
       {shown.length > 0 || loading ? <Head columns={columns} /> : <p className="why empty">{empty}</p>}
       {loading && (
         <>

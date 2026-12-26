@@ -16,7 +16,7 @@ export function tokenChoice(t, value, verified) {
     logo: t.logoURI,
     address: t.address,
     detail: isNative(t)
-      ? 'Native'
+      ? ''
       : t.address.slice(0, 6) + '…' + t.address.slice(-4) + (verified ? '' : ' · unverified'),
   };
 }

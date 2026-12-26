@@ -1,3 +1,4 @@
+import { acted, spoken } from './activity.js';
 import { setPicker } from './picker.js';
 import { hasMerkl } from './merkl.js';
 import { depositsStore, lendStore } from './stores.js';
@@ -22,12 +23,23 @@ import {
 } from './app.js';
 import { $ } from './shared.js';
 import { openFunding, Funding } from './funding.js';
-import { bring, needOf } from './need.js';
-import { fixedQuote, fixedRows, inTerm, openFixed, readFixed, termsOf } from './fixed.js';
+import { bring, needOf, owned } from './need.js';
+import { after, most, readGas, roomy, STEPS } from './costs.js';
+import { chosenTerm, fixedQuote, fixedRows, inTerm, openFixed, readFixed, termsOf } from './fixed.js';
 import { connect, signer, walletProvider } from './wallet.js';
 import { validateMarket } from './safety.js';
 import { dropFound, elsewhere, scanEverywhere, scanning } from './home.js';
-import { assetOf, assetOptions, exampleOf, floorTo, heldIn, priceOf, spendable, wrapsEth } from './assets.js';
+import {
+  assetOf,
+  assetOptions,
+  exampleOf,
+  floorTo,
+  heldIn,
+  noDust,
+  priceOf,
+  spendable,
+  wrapsEth,
+} from './assets.js';
 import { openBatch, flushBatch } from './transactions.js';
 import { userError } from './runtime.js';
 import { batched } from './multicall.js';
@@ -105,6 +117,7 @@ function quoteHold(r, amount) {
 function renderLend() {
   if (document.body.dataset.view !== 'lend') return;
   readFunds(renderLend);
+  readGas(renderLend);
   readFixed();
   scanEverywhere();
   const all = data.lend || [],
@@ -114,11 +127,12 @@ function renderLend() {
     price = priceOf({ symbol: sym }) || 1,
     wide = [...mine, ...holdRows(sym, 0)];
   const held = heldIn(wide, (r) => r.asset),
-    total = totalHeld(held),
-    most = held && Object.keys(held).sort((a, b) => held[b] - held[a])[0],
-    max = most ? floorTo(spendable(wide, (r) => r.asset, most)) : 0;
+    total = Math.max(totalHeld(held), held ? owned(sym) : 0),
+    where = held && Object.keys(held).sort((a, b) => held[b] - held[a])[0],
+    // On a network without a market it can still be brought over, for a little.
+    max = floorTo(where ? spendable(wide, (r) => r.asset, where) : total * 0.97);
   // Start from what the wallet holds. An edited amount stays.
-  if (!terminalState.lendTouched && all.length) $('lendAmt').value = max || exampleOf(sym);
+  if (!terminalState.lendTouched && all.length) $('lendAmt').value = noDust(max, sym) || exampleOf(sym);
   const matches = lendList(),
     incentives = matches.filter(hasMerkl),
     amt = +$('lendAmt').value || 0,
@@ -128,12 +142,7 @@ function renderLend() {
       ...holdRows(sym, amt * price),
       ...fixedRows('lend', sym).filter((r) => r.liquidityUsd >= amt * price),
     ].filter(onChain),
-    terms = termsOf(dated, (rows) =>
-      easiest(
-        rows.sort((a, b) => b.apy - a.apy),
-        held,
-      ),
-    );
+    terms = termsOf(dated, (rows) => suggest(rows, amt, price));
   if (!terms.some((t) => t.key === terminalState.lendTerm)) terminalState.lendTerm = null;
   const { lendTerm: term } = terminalState,
     list = term
@@ -141,12 +150,20 @@ function renderLend() {
       : terminalState.merklOnly
         ? incentives
         : matches;
-  // Suggest the best rate where the money already is, and offer the better one elsewhere as a choice.
-  const top = term ? easiest(list, held) : list[0],
-    near = !term && amt > 0 && held ? list.find((r) => held[r.chainId] >= amt) : null,
+  // Suggest what leaves the most where the money already is, and offer the better one elsewhere as a choice.
+  const top = suggest(list, amt, price),
+    near =
+      !term && amt > 0 && held
+        ? suggest(
+            list.filter((r) => held[r.chainId] >= amt),
+            amt,
+            price,
+          )
+        : null,
     picked = terminalState.lendKey ? list.find((r) => mkey(r) === terminalState.lendKey) : null,
-    selected = terminalState.lendKey ? picked : near || top;
-  const better = !terminalState.lendKey && near && top !== near ? amt * price * (top.apy - near.apy) : 0;
+    selected = terminalState.lendKey ? picked : near || top,
+    keeps = selected && amt > 0 ? leaves(selected, amt, price) : null;
+  const better = !terminalState.lendKey && near && top !== near ? leaves(top, amt, price).keeps - keeps.keeps : 0;
   lendStore.set({
     list,
     all: all.length,
@@ -163,9 +180,10 @@ function renderLend() {
     held,
     total,
     need: selected && amt > 0 ? needOf({ chainId: selected.chainId, token: selected.asset, amount: amt }) : null,
-    terms,
+    keeps,
+    terms: chosenTerm(terms, term, selected),
     term,
-    any: ((held && matches.find((r) => amt > 0 && held[r.chainId] >= amt)) || matches[0])?.apy,
+    any: (term ? suggest(held ? nearby(matches, held, amt) : matches, amt, price) : selected)?.apy,
     merkl: terminalState.merklOnly,
     incentives: incentives.length,
     network: !!terminalState.lendChain,
@@ -210,11 +228,31 @@ function renderLend() {
   renderDeposits();
 }
 
-// A deep market, on a network that already holds the money if there is one.
-function easiest(list, held) {
-  // Nothing that pays out in a dollar trading under a dollar.
-  const easy = list.filter((r) => r.liquidityUsd >= 1e6 && !(r.end < 0.985 && r.pt.usd > 0.5 && r.pt.usd < 1.2));
-  return easy.find((r) => held?.[r.chainId] > 0) || easy[0] || list[0];
+// What this amount leaves in a market after a year, or by its date.
+const leaves = (r, amount, price) => {
+  const usd = amount * price;
+  return after({
+    chainId: r.chainId,
+    token: r.asset,
+    amount,
+    usd,
+    gain: usd * (r.pt ? (1 + r.apy) ** r.years - 1 : r.apy * (r.years ?? 1)),
+    units: r.pt ? STEPS.pt : STEPS.earn,
+    trade: r.pt ? 0.002 : 0,
+  });
+};
+const nearby = (list, held, amount) => {
+  const here = list.filter((r) => amount > 0 && held[r.chainId] >= amount);
+  return here.length ? here : list;
+};
+// The one that leaves the most for this amount, among those where it is a small part of the market.
+function suggest(list, amount, price) {
+  const usd = amount * price,
+    // Nothing that pays out in a dollar trading under a dollar.
+    sound = list.filter((r) => !(r.end < 0.985 && r.pt.usd > 0.5 && r.pt.usd < 1.2)),
+    wide = sound.filter((r) => (r.years ? roomy(r.liquidityUsd, usd, 250_000) : roomy(r.tvlUsd, usd))),
+    from = wide.length ? wide : sound.length ? sound : list;
+  return amount > 0 ? most(from, (r) => leaves(r, amount, price).keeps) : most(from, (r) => r.apy);
 }
 // What the Credit screen can do. The screen itself only draws the store.
 export const lendActions = {
@@ -241,8 +279,9 @@ export const lendActions = {
   fund() {
     const { selected: r, need } = lendStore.get();
     if (!need) return;
-    // Only pools and vaults with a share token can take money straight from another network.
-    const direct = r.tx.kind === 'aave' || r.tx.kind === 'vault';
+    // Only pools and vaults with a share token can take another token straight in. From another network that costs
+    // dollars more than moving the token first, so then it goes in two steps.
+    const direct = need.how === 'swap' && (r.tx.kind === 'aave' || r.tx.kind === 'vault');
     if (!direct || need.have > 0) return void bring(need);
     openFunding({ ...Funding.lend(r), wantUsd: need.worth, from: need.from });
   },
@@ -271,6 +310,7 @@ async function deposit(r) {
     try {
       await buyHold(r, amtStr);
       terminalState.busy = false;
+      acted('Pendle', `Bought ${r.market} with ${spoken(amtStr)} ${assetOf(sym)}`, r);
       log(`Done. Your ${r.market} is under Your deposits.`, 'ok');
     } catch (e) {
       terminalState.batch = null;
@@ -314,6 +354,7 @@ async function deposit(r) {
     await send(`Deposit ${sym}`, new ethers.Contract(to, abi, s), fn, args);
     await flushBatch('Deposit');
     terminalState.busy = false;
+    acted(r.protocol, `Deposited ${spoken(amtStr)} ${assetOf(sym)}`, r);
     log(`Done. ${amtStr} ${assetOf(sym)} is earning ${pct(r.apy)} on ${r.protocol}.`, 'ok');
   } catch (e) {
     terminalState.batch = null;
@@ -439,6 +480,7 @@ async function withdrawDeposit(d, text) {
         dropFound('deposits', d);
       }
       terminalState.busy = false;
+      acted('Pendle', `${r.expired ? 'Redeemed' : 'Sold'} ${r.market}`, r);
       log(`${r.expired ? 'Redeemed' : 'Sold'} for about ${+got.toPrecision(6)} ${assetOf(r.pays.symbol)}.`, 'ok');
     } catch (e) {
       terminalState.batch = null;
@@ -511,6 +553,7 @@ async function withdrawDeposit(d, text) {
       dropFound('deposits', d);
     }
     terminalState.busy = false;
+    acted(r.protocol, `Withdrew ${text ? spoken(text) + ' ' : 'all '}${assetOf(sym)}`, r);
     log(`Withdrawn. ${assetOf(sym)} is back in your wallet.`, 'ok');
   } catch (e) {
     terminalState.batch = null;

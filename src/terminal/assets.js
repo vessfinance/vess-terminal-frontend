@@ -1,3 +1,4 @@
+import { ethers } from 'ethers';
 import { assetOf } from './format.js';
 import { data } from './app.js';
 import { fundsStore } from './stores.js';
@@ -68,6 +69,19 @@ export function floorTo(n, digits = n < 1 ? 4 : 6) {
   const step = 10 ** (Math.floor(Math.log10(n)) + 1 - digits);
   return +(Math.floor(n / step + 1e-9) * step).toPrecision(digits);
 }
+// An amount to read: a handful of digits, never more than there is. `up` for what has to be there at least.
+export function figure(value, token, up) {
+  const n = +ethers.formatUnits(value, token.decimals),
+    low = floorTo(n),
+    shown = up && low < n ? +(low * (1 + 10 ** (n < 1 ? -4 : -6))).toPrecision(n < 1 ? 4 : 6) : low;
+  return (
+    (shown > 0 ? shown.toLocaleString('en-US', { maximumFractionDigits: 10 }) : 'under 0.000001') +
+    ' ' +
+    token.symbol
+  );
+}
+// What an earlier trade left behind, worth less than a cent, is no amount to start from.
+export const noDust = (amount, asset) => (amount * assetPrice(asset) < 0.01 ? 0 : amount);
 // A round example amount worth about $1,000 (or 1 ETH, 0.1 BTC).
 export function exampleOf(asset) {
   const price = assetPrice(asset);

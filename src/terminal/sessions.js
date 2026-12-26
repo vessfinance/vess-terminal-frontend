@@ -15,7 +15,7 @@ const keyLifetime = 7 * 86400;
 const tradingKeys = new Map();
 const keyId = (venue, owner) => 'vess-public:' + venue + ':' + owner.toLowerCase();
 function saveKey(venue, owner, wallet, exp) {
-  if (owner !== terminalState.account) throw Error('Account changed. Reconnect to review permissions.');
+  if (owner !== terminalState.account) throw Error('The account changed. Connect again.');
   const entry = { key: wallet.privateKey, address: wallet.address, exp };
   tradingKeys.set(keyId(venue, owner), entry);
   // Without storage the key simply lasts until the page closes.
