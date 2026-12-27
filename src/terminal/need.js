@@ -69,7 +69,7 @@ export function gapOf({ chainId, token, amount, exact }) {
       others[0] ||
       null,
     gas = ETH_GAS.has(chainId) ? 'ETH' : GAS[chainId];
-  // Nothing in the wallet covers it. That comes before any talk of networks.
+  // Nothing in the wallet covers it, as far as we can see.
   const bare = !from || !enough(from),
     here = exact ? have : spendable([{ chainId }], () => token, chainId),
     // Getting it here takes a little off.
@@ -86,7 +86,8 @@ export function gapOf({ chainId, token, amount, exact }) {
     worth,
     from,
     bare,
-    total: have + others.reduce((n, t) => n + (t.name === name ? t.amt : 0), 0),
+    price,
+    wallet: sources().reduce((n, t) => n + t.usd, 0),
     can: bare ? floorTo(Math.max(here, there)) : 0,
     how: !from ? 'get' : from.chainId === chainId ? 'swap' : from.name === name ? 'bridge' : 'both',
     // Nothing happens on a network without its own coin to pay for it.
@@ -94,13 +95,17 @@ export function gapOf({ chainId, token, amount, exact }) {
   };
   return { ...need, move: bringCost(need) };
 }
-// The same for the market on the page. Before it says that there is not enough, the network itself is asked.
+// The same for the market on the page. When the wallet seems short, the network itself is asked as well, so money that
+// has just arrived counts.
+// sure: say nothing until the network has confirmed it, for a button that already worked without us.
 export function needOf(ask) {
   const need = gapOf(ask);
-  if (!need?.bare || fundsStore.get().balances.partial) return need;
-  const { chainId, token, exact } = ask,
-    state = askNetwork(chainId, !exact && wrapsEth(chainId, token) ? [token, nativeEth] : [token]);
-  return { ...need, short: state === 'read', checking: state === 'busy' };
+  if (need && (need.bare || ask.sure)) {
+    const { chainId, token, exact } = ask;
+    const said = askNetwork(chainId, !exact && wrapsEth(chainId, token) ? [token, nativeEth] : [token]);
+    if (ask.sure && said !== 'read') return null;
+  }
+  return need;
 }
 // ETH arrives as ETH, so there is some for network fees as well. The lender's own step wraps it.
 export const arrivesAs = (chainId, token) => (wrapsEth(chainId, token) ? { ...nativeEth, symbol: 'ETH' } : token);
@@ -118,6 +123,8 @@ export function bring(need, more = {}) {
   });
 }
 export const needActions = {
+  of: needOf,
+  bring,
   gas: ({ chainId, chain, gas, from }) =>
     openFunding({
       ...Funding.wallet(gas + ' on ' + chain, chainId, { ...nativeEth, symbol: gas }),

@@ -963,7 +963,7 @@ export const optionActions = {
     publish();
   },
   setUp: () => deriveAction(setupDerive, 'Derive is ready.'),
-  deposit: () => optRows()[0] && openFunding(Funding.derive(optRows()[0])),
+  deposit: (wantUsd) => optRows()[0] && openFunding({ ...Funding.derive(optRows()[0]), wantUsd }),
   withdraw: () => openWithdrawal('derive'),
   buy: () => deriveAction(() => buyNow(op.buy.row, op.buy.size), 'Option bought.'),
   close: (p, shown) => deriveAction(() => optClose(p, shown), 'Position closed.'),

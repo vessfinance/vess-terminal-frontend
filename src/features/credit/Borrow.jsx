@@ -17,7 +17,7 @@ import {
 import Picker from '../../components/Picker.jsx';
 import { chosenFor, choices, short, useStore, worth } from './common.js';
 import Empty from './Empty.jsx';
-import Need, { blocked, needAction } from '../../components/Need.jsx';
+import Need, { needAction } from '../../components/Need.jsx';
 import Term, { Dated, useDated } from './Term.jsx';
 import Markets from './Markets.jsx';
 import MoveLoan from './MoveLoan.jsx';
@@ -83,7 +83,7 @@ export default function Borrow({ view, actions }) {
     owed = r?.fixed ? q?.final || amount * (1 + r.apy * r.years) : 0;
   // Some lenders have a smallest loan.
   const small = r?.min > 0 && amount > 0 && amount < r.min && !over;
-  const need = owner && (s.need?.short || (!over && !small)) && s.need;
+  const need = owner && s.need;
   return (
     <div hidden={view !== 'borrow'} id="borrow">
       <div className="pair">
@@ -247,7 +247,7 @@ export default function Borrow({ view, actions }) {
         <Go
           id="borrowGo"
           busy={s.busy}
-          disabled={!r || !(amount > 0) || over || small || !(s.collateral > 0) || !!q?.error || blocked(need)}
+          disabled={!r || !(amount > 0) || over || small || !(s.collateral > 0) || !!q?.error}
           onClick={() => act.borrow()}
         >
           {!owner
@@ -377,6 +377,11 @@ function Manage({ e, now, busy, actions }) {
         .then((p) => !dead && setSale(p));
     return () => (dead = true);
   }, [e, selling, amount]);
+  // Paying back and adding take money from the wallet, on the network the loan is on.
+  const need =
+    !selling && !over && (action === 'repay' || action === 'add')
+      ? actions.need.of({ chainId: r.chainId, token, amount, sure: true })
+      : null;
   const field = 'loanAmt';
   const set = (v) => setAmount(field, v);
   return (
@@ -443,6 +448,15 @@ function Manage({ e, now, busy, actions }) {
               </>
             )}
           </div>
+          {need && (
+            <Need
+              need={need}
+              busy={busy}
+              onBring={() => actions.need.bring(need)}
+              onGas={actions.need.gas}
+              onUse={(v) => set(v)}
+            />
+          )}
           <Facts
             items={[
               ['Loan', change(short(now.debt), short(next.debt)) + ' ' + assetOf(r.asset.symbol)],
@@ -505,12 +519,14 @@ function Manage({ e, now, busy, actions }) {
                       e,
                       all ? { mode: 'close', keep: true } : { mode: 'adjust', target: now.debt - amount },
                     )
-                  : all
-                    ? act.close(e)
-                    : act.manage(e, action, text)
+                  : need
+                    ? actions.need.bring(need)
+                    : all
+                      ? act.close(e)
+                      : act.manage(e, action, text)
               }
             >
-              {all && now.debt ? 'Pay back all' : label}
+              {need ? needAction(need) : all && now.debt ? 'Pay back all' : label}
             </Go>
           </div>
         </>

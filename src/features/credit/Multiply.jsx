@@ -15,7 +15,7 @@ import {
   setAmount,
   Slider,
 } from '../../components/ui.jsx';
-import Need, { blocked, needAction } from '../../components/Need.jsx';
+import Need, { needAction } from '../../components/Need.jsx';
 import Picker from '../../components/Picker.jsx';
 import { chosenFor, choices, short, tooSmall, useStore, worth } from './common.js';
 import { Choices } from './Term.jsx';
@@ -89,7 +89,7 @@ const falls = (x) => Math.max(0, Math.round((x || 0) * 100)) + '%';
 function footnote(s, pt) {
   if (!s.selected) return '';
   if (s.error) return s.error;
-  if (!s.bet && s.amount > 0 && s.keeps?.keeps < 0 && !s.need?.short && s.next.netApy > 0)
+  if (!s.bet && s.amount > 0 && s.keeps?.keeps < 0 && !s.need?.bare && s.next.netApy > 0)
     return tooSmall(s.keeps, s.amountUsd / s.amount, s.unit, pt && s.days < 365 ? 'by then' : 'in a year');
   if (s.swaps && !s.need) return 'Your ' + s.unit + ' is swapped to ' + s.collateral + ' first. ' + falling(s, pt);
   return falling(s, pt);
@@ -316,7 +316,7 @@ export default function Multiply({ view, kind, actions }) {
         empty=""
       />
       <div className="foot">
-        <p className={s.risky || s.error || (!s.bet && s.keeps?.keeps < 0 && !s.need?.short) ? 'caution' : ''}>
+        <p className={s.risky || s.error || (!s.bet && s.keeps?.keeps < 0 && !s.need?.bare) ? 'caution' : ''}>
           {waiting ? <Bone w="88%" /> : footnote(s, pt)}
           {pt && r && (
             <select
@@ -336,7 +336,7 @@ export default function Multiply({ view, kind, actions }) {
         <Go
           id={pt ? 'ptGo' : 'levGo'}
           busy={s.busy}
-          disabled={!r || (s.disabled && !need) || blocked(need)}
+          disabled={!r || (s.disabled && !need)}
           onClick={() => (!owner ? actions.connect() : need ? act.fund() : act.go())}
         >
           {!r

@@ -285,9 +285,11 @@ export default function Vaults({ feed, owner, terminal, loading, refresh, slug }
             {b ? (
               <>
                 <span>
-                  {wallet > 0 ? amountText(wallet, 2) + ' USDC on ' + v.chain : 'No USDC on ' + v.chain + ' yet'}
+                  {wallet >= 0.01
+                    ? amountText(wallet, 2) + ' USDC on ' + v.chain
+                    : 'No USDC on ' + v.chain + ' yet'}
                 </span>
-                {wallet > 0 && (
+                {wallet >= 0.01 && (
                   <button type="button" className="text" onClick={() => setAmount('vaultAmt', b.usdc)}>
                     Max
                   </button>
@@ -400,15 +402,7 @@ export default function Vaults({ feed, owner, terminal, loading, refresh, slug }
               id="vaultGo"
               busy={action.busy === 'deposit'}
               disabled={
-                owner
-                  ? !b ||
-                    !(amount > 0) ||
-                    (blocked && !short) ||
-                    need?.short ||
-                    need?.checking ||
-                    !!action.busy ||
-                    !!action.done
-                  : !terminal
+                owner ? !b || !(amount > 0) || (blocked && !short) || !!action.busy || !!action.done : !terminal
               }
               onClick={async () =>
                 !owner
@@ -425,7 +419,7 @@ export default function Vaults({ feed, owner, terminal, loading, refresh, slug }
                   : short
                     ? need
                       ? needAction(need)
-                      : 'Get USDC on ' + v.chain
+                      : 'Bridge USDC'
                     : 'Deposit ' + amountText(amount, 6) + ' USDC'}
             </Go>
           </div>

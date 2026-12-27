@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Amount, Bone, Examples, Facts, FootBones, Go, Result, setAmount } from '../../components/ui.jsx';
 import { dollars } from '../../terminal/format.js';
 import { amount, cents, chanceAbove, day, price } from './common.js';
-import Need, { blocked, needAction } from '../../components/Need.jsx';
+import Need, { needAction } from '../../components/Need.jsx';
 import Chart from './Chart.jsx';
 import Positions from './Positions.jsx';
 
@@ -270,7 +270,13 @@ export function Buy({ s, act }) {
           busy={s.busy}
           disabled={!act.connect || (s.owner && (small || !(s.amount > 0)) && !poor)}
           onClick={() =>
-            !s.owner ? act.connect() : poor ? act.deposit() : !s.setUp ? run(act.setUp) : run(act.buy)
+            !s.owner
+              ? act.connect()
+              : poor
+                ? act.deposit(s.amount - free)
+                : !s.setUp
+                  ? run(act.setUp)
+                  : run(act.buy)
           }
         >
           {!s.owner
@@ -393,7 +399,7 @@ export function Earn({ s, act }) {
                 Max
               </button>
             ) : (
-              <Examples id="lockAmt" values={values} />
+              <Examples id="lockAmt" values={s.held == null ? values : values.slice(0, 2)} />
             )}
           </div>
           <div className="under route">
@@ -472,7 +478,7 @@ export function Earn({ s, act }) {
         </div>
         <Go
           id="lockGo"
-          disabled={!act.connect || !!s.working || !!s.invalid || stage === 'fork' || blocked(need)}
+          disabled={!act.connect || !!s.working || !!s.invalid || stage === 'fork'}
           onClick={
             stage === 'connect'
               ? act?.connect
@@ -498,7 +504,9 @@ export function Earn({ s, act }) {
                         ? 'Approve ' + unit
                         : stage === 'accept'
                           ? 'Accept ' + cents(quote.net)
-                          : `Lock ${amount(s.locks)} ${unit}`)}
+                          : s.locks > 0
+                            ? `Lock ${amount(s.locks)} ${unit}`
+                            : 'Lock ' + unit)}
         </Go>
       </div>
       <Positions s={s} act={act} />

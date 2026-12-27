@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { amountText, Bone, Facts, Fold, Go } from '../../components/ui.jsx';
+import { Bone, Facts, Fold, Go } from '../../components/ui.jsx';
 import { Reveal } from '../../components/motion.jsx';
 import { dollars, shortDate } from '../../terminal/format.js';
 import { initialParams, useOpportunities, useStrategy } from '../../lockstep-host';
@@ -8,7 +8,7 @@ import { ParadexExecutePanel } from '../../lockstep/components/VenueExecutePanel
 import { beatShare } from '../../lockstep/lib/funding';
 import { minDeposit, minLegs, venueMinimum } from '../../lockstep/lib/minimums';
 import { profitAtFunding } from '../../lockstep/lib/perp';
-import { assetName, percent, usd, venue } from './common.js';
+import { assetName, percent, usd } from './common.js';
 import { HedgeOrder } from './HedgeOrder.jsx';
 import Trace from './Trace.jsx';
 
@@ -37,7 +37,17 @@ function Funding({ points, level }) {
 
 // Lockstep's calculation picks the strike, the side and the leverage. Its order panel, under the button, opens all three
 // trades. Nothing here trades by itself.
-export default function Trade({ row, history, stale: delayed, owner, terminal, amount, have, onFigures, onBusy }) {
+export default function Trade({
+  row,
+  history,
+  stale: delayed,
+  owner,
+  terminal,
+  amount,
+  bring,
+  onFigures,
+  onBusy,
+}) {
   const { data, error } = useOpportunities();
   const live = data?.opportunities.find((o) => o.slug === row.slug);
   // A refresh that misses the market must never tear down an order in progress.
@@ -118,17 +128,6 @@ export default function Trade({ row, history, stale: delayed, owner, terminal, a
         ? 'Close the perp yourself on ' + ends + ', or it stays open on its own.'
         : 'Lockstep’s order engine keeps a key that can trade this position but cannot withdraw.';
   }
-
-  // Money that is not in the wallet can still sit in an account on the venue.
-  const lack =
-    !off && owner && have != null && amount > have
-      ? 'Your wallet has ' +
-        (have > 0 ? amountText(have, 2) : 'no') +
-        (have > 0 ? ' USDC. The rest' : ' USDC. All of it') +
-        ' has to be on ' +
-        venue(row.venue) +
-        ' already.'
-      : '';
 
   const beat = ready
     ? beatShare(history || [], (row.expiry - now) / 86400000, r.breakevenFundingApr, !r.paysFunding)
@@ -213,7 +212,6 @@ export default function Trade({ row, history, stale: delayed, owner, terminal, a
       )}
       <div className="foot">
         <div className="say">
-          {lack && <p className="caution">{lack}</p>}
           <p role="status">
             {waiting ? (
               <>
@@ -238,6 +236,10 @@ export default function Trade({ row, history, stale: delayed, owner, terminal, a
         {!owner ? (
           <Go id="hedgeGo" disabled={!terminal} onClick={terminal?.connect}>
             Connect wallet
+          </Go>
+        ) : bring && !off && !panel ? (
+          <Go id="hedgeGo" onClick={bring.run}>
+            {bring.label}
           </Go>
         ) : (
           <Go id="hedgeGo" disabled={(off && !panel) || busy} onClick={() => setPanel(panel ? '' : 'open')}>

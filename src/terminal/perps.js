@@ -1574,30 +1574,29 @@ function renderTicket() {
     short = owner && !$('ppReduce').checked && usd / pp.lev > avail + 1e-9,
     need = Math.ceil(usd / pp.lev - avail + 1),
     move = short && separate && main >= need,
+    small = usd > 0 && usd < 10,
     // Money comes first, before anything has to be signed.
-    lacks = short && !move && pp.st;
+    lacks = short && !move && !small && pp.st;
   const crosses = pp.type === 'limit' && usd > 0 && (long ? px > mid * 1.001 : px < mid * 0.999);
   if (move) $('ppMvAmt').value = need;
-  go.disabled = terminalState.busy || (!!owner && !noFunds && (lacks || (usd > 0 || ready() ? usd < 10 : false)));
+  go.disabled = terminalState.busy || (!!owner && !noFunds && !lacks && (usd > 0 || ready() ? usd < 10 : false));
   go.textContent = terminalState.busy
     ? 'Working'
     : !owner
       ? 'Connect wallet'
-      : noFunds
+      : noFunds || lacks
         ? 'Add USDC'
-        : lacks
-          ? 'Not enough USDC'
-          : usd > 0 && usd < 10
-            ? 'The minimum is $10'
-            : !ready()
-              ? 'Enable trading'
-              : move
-                ? `Move ${need} USDC to ${dex}`
-                : `${long ? 'Buy / Long' : 'Sell / Short'} ${r.n}`;
+        : small
+          ? 'The minimum is $10'
+          : !ready()
+            ? 'Enable trading'
+            : move
+              ? `Move ${need} USDC to ${dex}`
+              : `${long ? 'Buy / Long' : 'Sell / Short'} ${r.n}`;
   go.onclick = !owner
     ? connect
-    : noFunds
-      ? () => openFunding(Funding.hyper())
+    : noFunds || lacks
+      ? () => addFunds(need)
       : !ready()
         ? enableTrading
         : move
@@ -1608,8 +1607,8 @@ function renderTicket() {
     : noFunds
       ? 'Trades use USDC in your Hyperliquid account.'
       : lacks
-        ? `This needs ${money(usd / pp.lev)} in your Hyperliquid account.`
-        : usd > 0 && usd < 10
+        ? `This needs ${money(usd / pp.lev)} in your Hyperliquid account. You have ${money(Math.max(0, avail))}.`
+        : small
           ? ''
           : !ready()
             ? 'First trade needs one extra signature. Vess can then place orders, never withdraw.'
@@ -1658,17 +1657,17 @@ function renderPoolTicket(r) {
     tooSmall = usd > 0 && r.v === 'gtrade' && usd < p.minPos,
     noBal = bal != null && col > bal + 1e-9,
     roomOut = r.v === 'gmx' && usd > (long ? p.liqL : p.liqS);
-  go.disabled = !!owner && (terminalState.busy || !usd || tooSmall || noBal || roomOut);
+  go.disabled = !!owner && (terminalState.busy || !usd || tooSmall || roomOut);
   go.textContent = terminalState.busy
     ? 'Confirm in your wallet'
     : !owner
       ? 'Connect wallet'
-      : noBal
-        ? 'Not enough USDC'
-        : tooSmall
-          ? `The minimum is ${money(p.minPos)}`
+      : tooSmall
+        ? `The minimum is ${money(p.minPos)}`
+        : noBal && !roomOut
+          ? 'Bridge USDC'
           : `${long ? 'Buy / Long' : 'Sell / Short'} ${r.n}`;
-  go.onclick = !owner ? connect : poolOrder;
+  go.onclick = !owner ? connect : noBal ? () => addFunds(col - bal) : poolOrder;
   $('ppFine').textContent = tooSmall
     ? owner
       ? ''
@@ -1676,7 +1675,7 @@ function renderPoolTicket(r) {
     : roomOut
       ? `The pool has room for ${fmtUsd(long ? p.liqL : p.liqS)}.`
       : owner && noBal
-        ? `This needs ${money(col)} on Arbitrum.`
+        ? `This needs ${money(col)} on Arbitrum. You have ${money(bal)}.`
         : r.v === 'gmx'
           ? 'Fills in a few seconds. GMX also takes about 0.0002 ETH for gas and refunds what is left.'
           : 'Fills in a few seconds.';
@@ -2258,11 +2257,13 @@ $('ppQuick').onclick = (e) => {
   writeSize(pp.unit === 'coin' ? inUnit(+b.dataset.p === 1 ? usd * 0.995 : usd) : Math.floor(usd), true);
   sizeChanged();
 };
-$('ppAddFunds').onclick = () => {
+// wantUsd: how much is missing. The window starts from it.
+function addFunds(wantUsd) {
   const r = selRow();
-  if (isHl(r)) openFunding(Funding.hyper());
-  else if (isPool(r)) openFunding(Funding.wallet(VENUES[r.v].name + ' collateral', 42161, Funding.arb));
-};
+  if (isHl(r)) openFunding({ ...Funding.hyper(), wantUsd });
+  else if (isPool(r)) openFunding({ ...Funding.wallet('USDC on Arbitrum', 42161, Funding.arb), wantUsd });
+}
+$('ppAddFunds').onclick = () => addFunds();
 $('ppMvBack').onclick = () => {
   $('ppMvAmt').value = Math.floor(hlAvail(curDex()) * 100) / 100;
   moveUsdc(false);

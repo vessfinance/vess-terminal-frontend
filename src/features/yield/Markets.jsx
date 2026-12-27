@@ -9,13 +9,14 @@ import {
   Section,
   setAmount,
 } from '../../components/ui.jsx';
+import Need, { needAction } from '../../components/Need.jsx';
 import Picker from '../../components/Picker.jsx';
 import { dollars, shortDate } from '../../terminal/format.js';
 import { fundsStore } from '../../terminal/stores.js';
 import { useStore } from '../credit/common.js';
 import List from '../credit/Markets.jsx';
 import Term from '../credit/Term.jsx';
-import { assetKind, assetName, percent, venue } from './common.js';
+import { assetKind, assetName, percent, useRead, venue } from './common.js';
 import Positions from './Positions.jsx';
 
 const Trade = lazy(() => import('./Trade.jsx'));
@@ -63,17 +64,26 @@ export default function Markets({ feed, owner, terminal, loading, refresh, slug 
   // While an order is being signed the market stays put, also when the feed has a gap.
   const [locked, setLocked] = useState(null);
   const now = useRef(null);
-  const [read, setRead] = useState(null);
+  const [tools, setTools] = useState(null);
   useStore(fundsStore);
   useEffect(() => {
-    if (owner) import('../../terminal/yieldVaults.js').then((m) => setRead(() => m.walletUsdc));
+    if (owner) import('../../terminal/yieldVaults.js').then((m) => setTools(() => m));
   }, [owner]);
-  const have = owner && read ? read() : null;
   // What suits you best comes first: the highest APY among the markets that hold up.
   const all = [...(feed?.rows || [])].sort((a, b) => rank(a) - rank(b) || b.apy - a.apy);
   const picked = all.find((r) => r.slug === slug);
   const r = locked || picked || all[0];
   now.current = r;
+  const { have = null, max = 0, need: missing } = (owner && tools?.marketFunds(amount)) || {};
+  // Money that already sits on the venue counts. Derive tells how much, Paradex only tells its own user.
+  const onDerive = r?.venue === 'derive';
+  const there = useRead(
+    async () => (owner ? (await import('../../terminal/yieldTrade.js')).freeOnDerive(owner) : null),
+    [owner],
+  );
+  const free = onDerive ? there.value || 0 : 0,
+    sure = onDerive && there.value != null;
+  const need = r?.open && (sure || !onDerive || there.error) && !(free >= amount) ? missing : null;
   const go = (m) => {
     if (!locked) location.hash = '#yield/explore/' + m.slug;
   };
@@ -123,9 +133,12 @@ export default function Markets({ feed, owner, terminal, loading, refresh, slug 
               </>
             ) : (
               <>
-                <span>{have > 0 ? 'You have ' + amountText(have, 2) + ' USDC' : 'You have no USDC yet'}</span>
-                {have > 0 && (
-                  <button type="button" className="text" onClick={() => setAmount('hedgeAmt', have)}>
+                <span>
+                  {have >= 0.01 ? 'You have ' + amountText(have, 2) + ' USDC' : 'You have no USDC yet'}
+                  {free >= 1 && ', and ' + amountText(free, 2) + ' on Derive'}
+                </span>
+                {max >= 0.01 && (
+                  <button type="button" className="text" onClick={() => setAmount('hedgeAmt', max)}>
                     Max
                   </button>
                 )}
@@ -159,6 +172,16 @@ export default function Markets({ feed, owner, terminal, loading, refresh, slug 
           </div>
         </div>
       </div>
+      {need && (
+        <Need
+          need={need}
+          max={max}
+          note={!sure && 'USDC you already have on ' + venue(r.venue) + ' counts too.'}
+          onBring={() => tools.bringUsdc(need)}
+          onGas={(n) => tools.vaultGas(n)}
+          onUse={(x) => setAmount('hedgeAmt', x)}
+        />
+      )}
       {!r && loading ? (
         <>
           <List
@@ -238,7 +261,9 @@ export default function Markets({ feed, owner, terminal, loading, refresh, slug 
               row={r}
               history={feed?.history?.[r.historyKey]}
               stale={!!feed?.stale}
-              {...{ owner, terminal, amount, have }}
+              {...{ owner, terminal, amount }}
+              // Nothing opens without it. When the venue does not say what is there, the order step asks.
+              bring={need && sure ? { label: needAction(need), run: () => tools.bringUsdc(need) } : null}
               onFigures={setExact}
               onBusy={(busy) => setLocked(busy ? now.current : null)}
             />

@@ -1482,6 +1482,24 @@ test('An open loan can be repaid in part, and the wallet gets exactly that amoun
   await page.route('**/api/rates', (route) =>
     route.fulfill({ json: { ...market.rates, loans: [...market.rates.rates, loan] } }),
   );
+  // The network itself, asked for one balance at a time.
+  for (const host of ['https://eth.drpc.org/**', 'https://ethereum-rpc.publicnode.com/**'])
+    await page.route(host, (route) => {
+      const body = route.request().postDataJSON(),
+        list = [body].flat(),
+        balance = selector('balanceOf(address)');
+      if (!list.every((r) => r.method === 'eth_chainId' || r.params?.[0]?.data?.startsWith(balance)))
+        return route.abort();
+      const reply = (r) => ({
+        id: r.id,
+        jsonrpc: '2.0',
+        result: r.method === 'eth_chainId' ? '0x1' : '0x' + 5000000000n.toString(16).padStart(64, '0'),
+      });
+      return route.fulfill({
+        headers: { 'access-control-allow-origin': '*' },
+        json: Array.isArray(body) ? list.map(reply) : reply(body),
+      });
+    });
   await page.goto('/#borrow');
   await page.evaluate(
     ({ position, state, balance, allowance, loans }) => {
@@ -1520,8 +1538,15 @@ test('An open loan can be repaid in part, and the wallet gets exactly that amoun
   await expect(row).toContainText('0.5 WBTC');
   await expect(row).toContainText('$23,256');
   await row.click();
-  await page.locator('#loanAmt').fill('4000');
   const manage = page.locator('#tab-positions .manage');
+  // The wallet holds 5,000. For more than that there is a way to bring it over.
+  await page.locator('#loanAmt').fill('7000');
+  await expect(manage.locator('.need')).toContainText('You need 2,000 more USDC on Ethereum');
+  await manage.locator('.foot .go').click();
+  await expect(page.locator('#fundTitle')).toHaveText('Get USDC on Ethereum');
+  await page.locator('#fundClose').click();
+  await page.locator('#loanAmt').fill('4000');
+  await expect(manage.locator('.need')).toHaveCount(0);
   await expect(manage).toContainText('10,000 to 6,000 USDC');
   await expect(manage).toContainText('$23,256 to $13,953');
   await manage.getByRole('button', { name: 'Pay back' }).last().click();
@@ -1805,6 +1830,13 @@ test('One Hyperliquid approval lasts across reloads: open, close and cancel with
   await page.locator('#ppGo').click();
   await expect.poll(() => sent.filter((a) => a.type === 'order').length).toBe(2);
   expect(sent.at(-1).orders[0]).toMatchObject({ a: 0, b: true, r: false, s: '0.013' });
+  // More than the account can carry: the button adds the money instead of going dead.
+  await page.locator('#ppSz').fill('500');
+  await expect(page.locator('#ppFine')).toContainText('in your Hyperliquid account. You have $');
+  await expect(page.locator('#ppGo')).toHaveText('Add USDC');
+  await page.locator('#ppGo').click();
+  await expect(page.locator('#fundTitle')).toHaveText('Add USDC to Hyperliquid');
+  await page.locator('#fundClose').click();
 
   // The price now is at the top of the page. A position's name brings its market there.
   await expect(page.locator('#ppHead th')).toHaveText([
@@ -2644,13 +2676,31 @@ test('What the wallet does not have comes first, on the page and in the window t
   // Untouched, it starts from the little there is.
   await expect.poll(async () => +(await page.locator('#collateral').inputValue())).toBeLessThan(0.000289);
   await page.locator('#collateral').fill('1');
-  await expect(need).toContainText('You have 0.000289 ETH');
-  await expect(need).toContainText('This needs 1.');
-  await expect(page.locator('#borrowGo')).toHaveText('Not enough ETH');
-  await expect(page.locator('#borrowGo')).toBeDisabled();
-  await need.getByRole('button', { name: /^Use 0\.000\d+ ETH$/ }).click();
-  await expect(need).not.toContainText('This needs');
-  expect(+(await page.locator('#collateral').inputValue())).toBeLessThan(0.000289);
+  // Too little is said, and there is still a way to bring more: never only a dead button.
+  await expect(need).toContainText(/You need 1 ETH on \w+/);
+  await expect(need).toContainText('You can pay with any token, from any network.');
+  await expect(need).toContainText('This wallet holds about $0.58 in all.');
+  await expect(need.getByRole('button', { name: /^Use / })).toHaveCount(0);
+  await expect(page.locator('#borrowGo')).toHaveText('Bridge ETH');
+  await expect(page.locator('#borrowGo')).toBeEnabled();
+  for (const button of [need.locator('.need-go'), page.locator('#borrowGo')]) {
+    await button.click();
+    await expect(page.locator('#fundDialog')).toBeVisible();
+    await expect(page.locator('#fundTitle')).toContainText('Get ETH on');
+    await page.locator('#fundClose').click();
+  }
+  // The same on every other page that takes money from the wallet.
+  for (const [view, amount, box, go, text] of [
+    ['lend', '#lendAmt', '#lendPage .need', '#lendGo', /^Bridge /],
+    ['leverage', '#levDep', '#levPage .need', '#levGo', /^Bridge /],
+  ]) {
+    await page.evaluate((v) => (location.hash = v), view);
+    await expect.poll(async () => +(await page.locator(amount).inputValue())).toBeGreaterThan(0);
+    await page.locator(amount).fill('50');
+    await expect(page.locator(box)).toContainText('You need 50 ');
+    await expect(page.locator(go)).toHaveText(text);
+    await expect(page.locator(go)).toBeEnabled();
+  }
 });
 
 test('Light mode is one click away, stays after a reload and redraws the charts', async ({ page }) => {
@@ -2943,6 +2993,46 @@ async function yieldVenue(page, { auto = false, positions = [], keeper } = {}) {
   );
   return { market, settles, calls, derive };
 }
+
+test('Markets offers to bring USDC over, unless it is on Derive already', async ({ page }) => {
+  const venue = await yieldVenue(page, {});
+  let free = '55';
+  await page.routeWebSocket(/^wss?:/, (ws) =>
+    ws.onMessage((raw) => {
+      const { id, method } = JSON.parse(raw);
+      const result = {
+        'public/get_subaccounts': { subaccount_ids: [42] },
+        'public/margin_watch': {
+          subaccount_id: 42,
+          margin_type: 'PM2',
+          subaccount_value: free,
+          initial_margin: free,
+          positions: [],
+          collaterals: [],
+        },
+      }[method];
+      if (result) ws.send(JSON.stringify({ id, result }));
+    }),
+  );
+  await page.goto('/#yield/explore/' + venue.market.slug);
+  await connect(page);
+  await page.locator('#hedgeAmt').fill('5000');
+  const y = page.locator('#yieldPage'),
+    need = y.locator('.need');
+  await expect(need).toContainText('You need 5,000 USDC on Ethereum');
+  await expect(y).toContainText('and 55 on Derive');
+  await expect(page.locator('#hedgeGo')).toHaveText('Bridge USDC');
+  await page.locator('#hedgeGo').click();
+  await expect(page.locator('#fundTitle')).toHaveText('Get USDC on Ethereum');
+  await page.locator('#fundClose').click();
+  // What is on Derive is enough: nothing to bring.
+  free = '15000';
+  await page.reload();
+  await expect(y).toContainText('and 15,000 on Derive');
+  await page.locator('#hedgeAmt').fill('5000');
+  await expect(need).toHaveCount(0);
+  await expect(page.locator('#hedgeGo')).toHaveText('Open position');
+});
 
 test('Yield opens through the keeper at a protected price and follows the order until it fills', async ({
   page,

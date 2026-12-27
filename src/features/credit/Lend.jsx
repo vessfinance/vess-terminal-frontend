@@ -6,7 +6,7 @@ import { Amount, Bone, Examples, Go, Head, Line, Result, Section, setAmount } fr
 import Picker from '../../components/Picker.jsx';
 import { choices, chosenFor, short, tooSmall, useStore, worth } from './common.js';
 import Empty from './Empty.jsx';
-import Need, { blocked, needAction } from '../../components/Need.jsx';
+import Need, { needAction } from '../../components/Need.jsx';
 import Term, { Dated, useDated } from './Term.jsx';
 import Markets from './Markets.jsx';
 
@@ -79,7 +79,7 @@ export default function Lend({ view, actions }) {
     usd = r?.pt && s.quote?.out ? s.quote.out * r.end - amount * price : earn * price;
   const need = owner && s.need,
     // Fees are paid once. When they are more than what comes in, that is the thing to know.
-    tiny = amount > 0 && s.keeps?.keeps < 0 && !need?.short;
+    tiny = amount > 0 && s.keeps?.keeps < 0 && !need?.bare;
   const known = owner && s.held;
   const cents = usd > 0 && usd < 10;
   return (
@@ -238,7 +238,7 @@ export default function Lend({ view, actions }) {
         <Go
           id="lendGo"
           busy={s.busy}
-          disabled={!r || !(amount > 0) || !!s.quote?.error || blocked(need)}
+          disabled={!r || !(amount > 0) || !!s.quote?.error}
           onClick={() => (owner ? (need ? act.fund() : act.deposit()) : actions.connect())}
         >
           {!owner ? 'Connect wallet' : need ? needAction(need) : 'Deposit ' + short(amount) + ' ' + symbol}

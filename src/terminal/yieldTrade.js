@@ -13,6 +13,12 @@ export async function accounts(owner) {
   const { subaccount_ids: ids } = await call('public/get_subaccounts', { wallet: owner });
   return Promise.all(ids.map((subaccount_id) => call('public/margin_watch', { subaccount_id })));
 }
+// USDC on Derive that is not tied up in a position, in the account that has the most of it. Derive shows this to anyone.
+export async function freeOnDerive(owner) {
+  const free = (await accounts(owner)).map((a) => +(a.initial_margin ?? NaN));
+  if (!free.every(Number.isFinite)) throw Error('Derive did not say what is free.');
+  return Math.max(0, ...free);
+}
 export async function manager(asset) {
   const universes = await call('public/get_risk_universes', {});
   const result = universes

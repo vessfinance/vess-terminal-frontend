@@ -296,7 +296,7 @@ function Ticket({ s, act }) {
             : !s.setUp
               ? run(act.setUp)
               : poor
-                ? act.deposit()
+                ? act.deposit(premium - free)
                 : run(() => act.send({ isBuy: buy, size: n, price: p, ioc: now }))
         }
       >

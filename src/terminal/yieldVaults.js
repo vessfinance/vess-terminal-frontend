@@ -8,7 +8,7 @@ import { withRpc } from './runtime.js';
 import { Funding, openFunding } from './funding.js';
 import { heldBy, readFunds, totalHeld } from './funds.js';
 import { floorTo } from './assets.js';
-import { needActions, needOf } from './need.js';
+import { bring, needActions, needOf, owned } from './need.js';
 import { after, readGas, STEPS } from './costs.js';
 
 // Transaction destinations never come from the market feed.
@@ -259,15 +259,21 @@ export const fundVault = (row, need) =>
     ...(need && { wantUsd: need.worth, missing: need.missing, from: need.from }),
   });
 export const vaultGas = (need) => needActions.gas(need);
-// USDC in the wallet, on the networks these trades are paid from.
-export function walletUsdc() {
+// A market trade is paid with USDC on Ethereum, on every venue. have: USDC on all networks together.
+export function marketFunds(amount) {
   readFunds(() => {});
-  const held = heldBy([
-    [1, Funding.mainnet],
-    [42161, Funding.arb],
-  ]);
-  return held && floorTo(totalHeld(held));
+  readGas(() => {});
+  const token = { ...Funding.mainnet, chainId: 1 },
+    held = heldBy([[1, Funding.mainnet]]);
+  if (!held) return {};
+  const have = owned('USDC');
+  return {
+    have,
+    max: floorTo(held[1] >= 0.01 ? held[1] : have),
+    need: needOf({ chainId: 1, token, amount }),
+  };
 }
+export const bringUsdc = (need) => bring(need);
 // What the wallet holds: how much of it can go in, and what is missing for an amount.
 export function vaultFunds(row, amount, apy) {
   readFunds(() => {});
