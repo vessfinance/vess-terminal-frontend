@@ -280,7 +280,7 @@ async function levPlan(r, cur, { deposit = 0, L, target, close }) {
   const plan = await planLegs({ ...start, P, ltv: r.ltv, target: goal, close, dust: dustOf(r) }, est);
   return { ...plan, reducing };
 }
-const levMax = (r) => Math.floor(maxLeverage(r.ltv) * 20) / 20;
+const levMax = (r) => maxLeverage(r.ltv);
 // What is left after closing: ETH and dollars come back plain, anything else as it is.
 function comesBack(r) {
   const kind = kindOf(r.collateral.symbol);

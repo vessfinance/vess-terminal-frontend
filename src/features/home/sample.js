@@ -7,6 +7,7 @@ export const sample = {
   profit: 174.15,
   profitNote: 'Past month',
   history: history.net,
+  dates: history.net.map((_, i, all) => Date.now() - (all.length - 1 - i) * 864e5),
   groups: [
     {
       key: 'Yield',

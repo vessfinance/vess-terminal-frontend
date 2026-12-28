@@ -8,9 +8,19 @@ const LEV = { U: 0.9, SLIP_BPS: 50, MAX_LOOPS: 12, DUST: 0.01 };
 // Leverage L = exposure / equity. Debt that gives L at price P (equity kept, swap costs ignored).
 const targetDebt = (col, debt, P, L) => Math.max(0, (L - 1) * (col * P - debt));
 // Leverage after n full loops at cap c is 1 + c + … + c^n; past MAX_LOOPS the planner refuses, so that (minus 3% for swap costs) is the max
+// It is offered as a whole number: 4, never 4.13. Only a market that cannot do 2 keeps its decimals.
 const maxLeverage = (ltv) => {
-  const c = ltv * LEV.U;
-  return Math.min(1 / (1 - c), ((1 - c ** (LEV.MAX_LOOPS + 1)) / (1 - c)) * 0.97);
+  const c = ltv * LEV.U,
+    most = Math.min(1 / (1 - c), ((1 - c ** (LEV.MAX_LOOPS + 1)) / (1 - c)) * 0.97);
+  return most >= 2 ? Math.floor(most) : Math.floor(most * 20) / 20;
+};
+// A leverage slider goes from one whole number to the next. What lies in between can be typed.
+const wholeSteps = (min, max) => {
+  const from = Math.ceil(min),
+    to = Math.floor(max);
+  return to > from
+    ? { min: from, max: to }
+    : { min: Math.floor(min), max: Math.max(Math.floor(min) + 1, Math.ceil(max)) };
 };
 
 // col: collateral, debt: loan, P: price of one collateral in the loan token, lt: liquidation threshold, apys as fractions
@@ -77,4 +87,4 @@ async function planLegs(
   return { legs, col, debt };
 }
 
-export { LEV, levStats, maxLeverage, planLegs, targetDebt };
+export { LEV, levStats, maxLeverage, planLegs, targetDebt, wholeSteps };

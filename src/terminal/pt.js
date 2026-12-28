@@ -255,7 +255,7 @@ export const ptRoutes = (unit, L, usd) =>
       room: m.liquidityUsd,
       net: ptNetAt(m, Math.min(L, maxLeverage(m.ltv))),
     }));
-const ptMax = (r) => Math.floor(maxLeverage(r.ltv) * 20) / 20;
+const ptMax = (r) => maxLeverage(r.ltv);
 async function renderPT() {
   if (document.body.dataset.view !== 'pt' || !data.pt) return;
   readFunds(renderPT);

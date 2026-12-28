@@ -3,11 +3,28 @@ import { chartTools, INDICATORS } from '../../terminal/chartTools.js';
 import { chartColors } from '../../terminal/theme.js';
 import { candles, SPANS } from '../../terminal/optionChart.js';
 import { Bone } from '../../components/ui.jsx';
-import { price } from './common.js';
+import { day, price } from './common.js';
 
+const DAY = 86400;
 const decimals = (p) => Math.max(0, Math.min(8, 4 - Math.floor(Math.log10(p || 1))));
-// Candles up to now, then the days until the option ends: the likely range, the strike and a price you can drag.
-export default function PriceChart({ asset, spot, exp, swing, put, lines, target, onTarget, step, span, on }) {
+// Candles up to now, then the days until the option ends: the likely range, the strike and an example price to move.
+// at: the day of that price, in seconds, when it is before the last one. days: whether another day can be chosen at all.
+// note: what it comes to.
+export default function PriceChart({
+  asset,
+  spot,
+  exp,
+  swing,
+  lines,
+  target,
+  at,
+  days,
+  note,
+  onTarget,
+  step,
+  span,
+  on,
+}) {
   const box = useRef(null),
     shade = useRef(null),
     chart = useRef(null),
@@ -15,12 +32,32 @@ export default function PriceChart({ asset, spot, exp, swing, put, lines, target
   const [ready, setReady] = useState(false),
     [state, setState] = useState('loading'),
     [ohlc, setOhlc] = useState(null);
-  now.current = { spot, exp, swing, put, lines, target, step, onTarget };
+  now.current = { spot, exp, swing, lines, target, at, note, step };
+  // A point on the chart as a price and a day. Close to the end it is the last day.
+  const aimAt = (x, y) => {
+    const api = chart.current,
+      seen = api && place(api, now.current),
+      p = api?.bars.coordinateToPrice(y);
+    if (!seen || !onTarget || !(p > 0)) return;
+    const value = Math.min(spot * 5, Math.max(step, Math.round(p / step) * step));
+    if (!days) return onTarget(value);
+    const last = api.list.at(-1).time,
+      wanted = last + ((exp - last) * (x - seen.x0)) / (seen.x1 - seen.x0),
+      left = Math.round((exp - wanted) / DAY);
+    onTarget(value, left < 1 ? null : dayBefore(left));
+  };
+  // Whole days before the end, and never one that has passed.
+  const dayBefore = (left) => {
+    const n = Math.min(left, Math.floor((exp - Date.now() / 1000) / DAY));
+    return n > 0 ? exp - n * DAY : null;
+  };
+  now.current.aimAt = aimAt;
 
   useEffect(() => {
     let dead = false,
       api,
-      frame;
+      frame,
+      sized;
     import('lightweight-charts').then(
       ({ createChart }) => {
         if (dead) return;
@@ -81,6 +118,11 @@ export default function PriceChart({ asset, spot, exp, swing, put, lines, target
           steps: 0,
         };
         c.subscribeCrosshairMove((e) => setOhlc(e.seriesData?.get(bars) || null));
+        // A click in the days ahead brings the example there.
+        c.subscribeClick(({ point }) => {
+          const seen = point && place(api, now.current);
+          if (seen?.whole && point.x > seen.x0) now.current.aimAt(point.x, point.y);
+        });
         // The library has no event for a moved price scale, so the drawing on top follows it frame by frame.
         let key = '';
         const follow = () => {
@@ -91,6 +133,13 @@ export default function PriceChart({ asset, spot, exp, swing, put, lines, target
           paint(shade.current, next, now.current);
         };
         follow();
+        // A turned phone or a narrower window shows the same days.
+        let width = 0;
+        sized = new ResizeObserver(([e]) => {
+          if (width && e.contentRect.width !== width) api.view?.();
+          width = e.contentRect.width;
+        });
+        sized.observe(box.current);
         setReady(true);
       },
       () => setState('failed'),
@@ -98,6 +147,7 @@ export default function PriceChart({ asset, spot, exp, swing, put, lines, target
     return () => {
       dead = true;
       cancelAnimationFrame(frame);
+      sized?.disconnect();
       api?.tools.stop();
       api?.c.remove();
       chart.current = null;
@@ -139,10 +189,12 @@ export default function PriceChart({ asset, spot, exp, swing, put, lines, target
             // Past and future in one view, with the past a little wider.
             const ahead = Math.min(steps, 420);
             const past = Math.min(list.length, Math.max(70, Math.min(steps, 260) * 1.6));
-            api.c.timeScale().setVisibleLogicalRange({
-              from: list.length - past,
-              to: list.length + ahead + (past + ahead) * 0.21,
-            });
+            api.view = () =>
+              api.c.timeScale().setVisibleLogicalRange({
+                from: list.length - past,
+                to: list.length + ahead + (past + ahead) * 0.21,
+              });
+            api.view();
           }
           setState('');
         },
@@ -177,18 +229,33 @@ export default function PriceChart({ asset, spot, exp, swing, put, lines, target
     api.bars.update({ time, open, high, low, close });
   }, [spot, state]);
 
+  // The prices on the side make room for the example, but hold still while it is being dragged.
+  const dragging = useRef(false);
+  const settle = () => {
+    dragging.current = false;
+    chart.current?.tools.refit();
+  };
+  useEffect(() => {
+    if (ready && !dragging.current) settle();
+  }, [ready, target]);
   const drag = (e) => {
-    if (e.type === 'pointerdown') e.currentTarget.setPointerCapture(e.pointerId);
-    else if (!e.buttons) return;
-    const y = e.clientY - box.current.getBoundingClientRect().top,
-      p = chart.current?.bars.coordinateToPrice(y);
-    if (p > 0) onTarget(Math.max(step, Math.round(p / step) * step));
+    if (e.type === 'pointerdown') {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      dragging.current = true;
+    } else if (!e.buttons) return;
+    const { left, top } = box.current.getBoundingClientRect(),
+      room = shade.current.clientHeight;
+    aimAt(e.clientX - left, Math.max(20, Math.min(room - 20, e.clientY - top)));
   };
   const nudge = (e) => {
     const by = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[e.key];
     if (!by) return;
     e.preventDefault();
-    onTarget(Math.max(step, target + by * step));
+    if (days && /Left|Right/.test(e.key)) {
+      const left = Math.round((exp - (at ?? exp)) / DAY) - by;
+      return onTarget(target, left < 1 ? null : dayBefore(left));
+    }
+    onTarget(Math.max(step, target + by * step), at);
   };
   const f = (v) => price(v).slice(1);
   return (
@@ -198,21 +265,24 @@ export default function PriceChart({ asset, spot, exp, swing, put, lines, target
         <svg aria-hidden="true">
           <path className="cone" />
           <path className="edge" />
+          <path className="edge" />
         </svg>
         {onTarget && (
           <button
             type="button"
-            className="aim"
+            className={'aim' + (days ? ' any' : '')}
             hidden
             role="slider"
-            aria-label={asset + ' price when the option ends'}
+            aria-label={'Example price for ' + asset}
             aria-valuenow={target}
-            aria-valuetext={price(target)}
+            aria-valuetext={price(target) + ' on ' + day(at ?? exp)}
             onPointerDown={drag}
             onPointerMove={drag}
+            onLostPointerCapture={settle}
             onKeyDown={nudge}
           >
             {price(target)}
+            {note && <span>{note}</span>}
           </button>
         )}
       </div>
@@ -238,7 +308,7 @@ export default function PriceChart({ asset, spot, exp, swing, put, lines, target
   );
 }
 
-function place({ c, bars, list, steps, whole }, { spot, swing, target }) {
+function place({ c, bars, list, steps, whole }, { spot, exp, swing, target, at, note }) {
   if (!list.length || !(spot > 0)) return null;
   const scale = c.timeScale(),
     first = list.length - 1;
@@ -248,19 +318,22 @@ function place({ c, bars, list, steps, whole }, { spot, swing, target }) {
   const aim = y(target),
     size = [scale.width(), y(spot * Math.exp(swing)), y(spot * Math.exp(-swing)), y(spot)];
   if (x0 == null || x1 == null || size.some((v) => v == null)) return null;
+  const last = list.at(-1).time,
+    xa = at ? x0 + (x1 - x0) * Math.max(0, Math.min(1, (at - last) / (exp - last))) : x1;
   return {
     x0,
     x1,
+    xa,
     y,
     aim,
     whole,
     width: scale.width(),
-    key: [x0, x1, aim, whole, ...size].map((v) => (typeof v === 'number' ? v.toFixed(1) : v)).join(),
+    key: [x0, x1, xa, aim, note, whole, ...size].map((v) => (typeof v === 'number' ? v.toFixed(1) : v)).join(),
   };
 }
-function paint(root, { x0, x1, y, aim, whole, width }, { spot, swing }) {
+function paint(root, { x0, x1, xa, y, aim, whole, width }, { spot, swing }) {
   if (!root) return;
-  const [cone, edge] = root.querySelectorAll('path');
+  const [cone, edge, chosen] = root.querySelectorAll('path');
   let up = '',
     down = '';
   for (let i = 0; i <= 24; i++) {
@@ -271,11 +344,14 @@ function paint(root, { x0, x1, y, aim, whole, width }, { spot, swing }) {
   }
   cone.setAttribute('d', whole ? up + down + 'Z' : '');
   edge.setAttribute('d', whole ? `M${x1.toFixed(1)} 0V4000` : '');
+  chosen.setAttribute('d', whole && xa !== x1 ? `M${xa.toFixed(1)} 0V4000` : '');
   root.style.width = width + 'px';
   const button = root.querySelector('button');
   if (!button) return;
-  button.hidden = !whole || aim == null || x1 > width - 4 || x1 < 0;
-  button.style.left = x1 + 'px';
+  button.hidden = !whole || aim == null || xa > width - 4 || xa < 0;
+  // The label stays whole, also when its day is close to the edge.
+  const half = button.offsetWidth / 2 + 2;
+  button.style.left = Math.max(half, Math.min(width - half, xa)) + 'px';
   button.style.top = aim + 'px';
 }
 export { INDICATORS };

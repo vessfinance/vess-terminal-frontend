@@ -30,7 +30,8 @@ const SPAN = [
 ];
 
 // Everything about one option in one place. `trade` is { call, bought, k, exp, size, paid, iv, held }.
-export default function Chart({ s, trade, spot, swing, lines, target, onTarget, step }) {
+// what: the example on the graph, see PriceChart.
+export default function Chart({ s, trade, spot, swing, lines, what, step }) {
   const theme = useSyncExternalStore(themeStore.subscribe, themeStore.get);
   const [tab, setTab] = useState('price');
   const left = (trade.exp * 1000 - Date.now()) / 864e5;
@@ -70,11 +71,14 @@ export default function Chart({ s, trade, spot, swing, lines, target, onTarget, 
       {tab === 'price' && (
         <PriceChart
           key={theme}
-          {...{ asset: s.under, spot, exp: trade.exp, swing, lines, target, onTarget, step, span, on }}
+          {...{ asset: s.under, spot, exp: trade.exp, swing, lines, step, span, on }}
+          {...what}
         />
       )}
       {tab === 'vol' && <Volatility key={s.under} s={s} trade={trade} spot={spot} />}
-      {tab === 'payoff' && <Payoff trade={trade} spot={spot} swing={swing} asset={s.under} />}
+      {tab === 'payoff' && (
+        <Payoff trade={trade} spot={spot} swing={swing} asset={s.under} target={what?.target} />
+      )}
       {tab === 'oi' && <Interest s={s} trade={trade} spot={spot} />}
     </section>
   );
@@ -162,7 +166,7 @@ function Volatility({ s, trade, spot }) {
 }
 
 // `held`: the coins of a covered call count too.
-function Payoff({ trade, spot, swing, asset }) {
+function Payoff({ trade, spot, swing, asset, target }) {
   const { call, bought, k, size, paid, iv, held, exp } = trade;
   const n = size > 0 ? size : 1,
     cash = size > 0 ? paid : trade.each,
@@ -192,6 +196,7 @@ function Payoff({ trade, spot, swing, asset }) {
         marks={[
           { x: spot, name: 'Now ' + price(spot) },
           { x: k, name: 'Strike ' + price(k) },
+          ...(target > 0 ? [{ x: target, name: 'Example ' + price(target) }] : []),
         ]}
         zero
         area

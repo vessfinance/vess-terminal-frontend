@@ -1,4 +1,5 @@
 import './terminal/theme.js';
+import './components/numbers.js';
 import { createRoot } from 'react-dom/client';
 import App from './App.jsx';
 import './styles/terminal.css';

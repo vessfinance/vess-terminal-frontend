@@ -25,6 +25,7 @@ import { sourceStatus, log, money, esc, fmtUsd } from './app.js';
 import { chartColors, themeStore } from './theme.js';
 import { chartTools, INDICATORS } from './chartTools.js';
 import { HL } from './hl.js';
+import { wholeSteps } from './lev.js';
 import { terminalState } from './state.js';
 import { connect, walletProvider } from './wallet.js';
 import { $, bone, showLoading } from './shared.js';
@@ -1483,12 +1484,19 @@ function sizeUnit(r) {
     : coinsFor(usd) && coinsFor(usd).toLocaleString('en-US', { maximumFractionDigits: 8 }) + ' ' + r.n;
   $('ppEqv').textContent = other || '';
 }
-// The slider, and the figure under it that can be typed.
-function showLeverage(min, max, step) {
-  Object.assign($('ppLev'), { min, max, step, value: pp.lev });
+// The slider, and the figure under it. Hyperliquid only takes whole numbers, so there the slider says it all. GMX and
+// gTrade take anything in between, and there it can be typed.
+let levRange = { min: 1, max: 25 };
+function showLeverage(min, max, whole) {
+  levRange = { min, max };
+  Object.assign($('ppLev'), wholeSteps(min, max));
+  $('ppLev').value = pp.lev;
   const typed = $('ppLevX');
+  $('ppLevN').hidden = !whole;
+  typed.parentNode.hidden = whole;
+  $('ppLevN').textContent = pp.lev + '×';
   if (document.activeElement !== typed) typed.value = String(+pp.lev.toFixed(2));
-  $('ppLevMax').textContent = 'Max ' + max + '×';
+  $('ppLevMax').textContent = 'Max ' + (max >= 2 ? Math.floor(max) : max) + '×';
 }
 function renderTicket() {
   const r = selRow();
@@ -1529,7 +1537,7 @@ function renderTicket() {
   const dex = m.dex || '';
   // Hyperliquid only knows whole numbers.
   pp.lev = Math.max(1, Math.min(Math.round(pp.lev), m.maxLeverage));
-  showLeverage(1, m.maxLeverage, 1);
+  showLeverage(1, m.maxLeverage, true);
   press('#ppType', (b) => b.dataset.v === pp.type);
   $('ppType').hidden = false;
   $('ppPxF').hidden = pp.type !== 'limit';
@@ -1626,12 +1634,12 @@ const amount = (n) => (n || 0).toLocaleString('en-US', { maximumFractionDigits: 
 function renderPoolTicket(r) {
   const p = r.pool,
     minLev = p.minLev || 1,
-    maxLev = r.lev,
+    maxLev = Math.floor(r.lev),
     long = pp.side === 'long',
     owner = terminalState.account;
   const least = Math.ceil(minLev * 10) / 10;
   pp.lev = Math.max(least, Math.min(pp.lev, maxLev));
-  showLeverage(least, maxLev, 0.1);
+  showLeverage(least, maxLev, false);
   $('ppType').hidden = $('ppPxF').hidden = $('ppReduceW').hidden = $('ppMvBack').hidden = true;
   $('ppSlipF').hidden = false;
   // Writing to an open menu closes it.
@@ -2200,25 +2208,25 @@ $('ppMid').onclick = () => {
   renderTicket();
 };
 $('ppLev').oninput = (e) => {
-  pp.lev = +e.target.value;
+  pp.lev = Math.max(levRange.min, Math.min(+e.target.value, levRange.max));
   levTouched = true;
   renderTicket();
 };
 $('ppLevX').oninput = (e) => {
   const text = e.target.value.replace(',', '.').replace(/[^\d.]/g, ''),
-    { min, max, step } = $('ppLev');
+    { min, max } = levRange;
   if (text !== e.target.value) e.target.value = text;
-  const whole = +step === 1,
-    wanted = whole ? Math.floor(+text) : Math.round(+text * 100) / 100;
-  $('ppLevNote').textContent =
-    +text > +max ? `${max}× is the most here` : whole && +text % 1 ? 'Hyperliquid takes whole numbers' : '';
-  if (!(wanted >= +min)) return;
-  pp.lev = Math.min(wanted, +max);
+  const wanted = Math.round(+text * 100) / 100;
+  $('ppLevNote').textContent = +text > max ? `${max}× is the most here` : '';
+  if (!(wanted >= min)) return;
+  pp.lev = Math.min(wanted, max);
   levTouched = true;
   renderTicket();
 };
-$('ppLevX').onfocus = (e) => e.target.select();
-$('ppLevX').onkeydown = (e) => e.key === 'Enter' && e.target.blur();
+// Braces matter: a handler that answers false swallows the key.
+$('ppLevX').onkeydown = (e) => {
+  if (e.key === 'Enter') e.target.blur();
+};
 $('ppLevX').onblur = () => {
   $('ppLevNote').textContent = '';
   renderTicket();

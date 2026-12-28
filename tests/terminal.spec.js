@@ -1,5 +1,5 @@
 import { LIFI_ROUTERS } from '../src/terminal/contracts.js';
-import { planLegs, targetDebt } from '../src/terminal/lev.js';
+import { maxLeverage, planLegs, targetDebt, wholeSteps } from '../src/terminal/lev.js';
 import { planMove } from '../src/terminal/movePlan.js';
 import { test, expect } from 'playwright/test';
 import { AbiCoder, id, keccak256, TypedDataEncoder, verifyTypedData, ZeroAddress } from 'ethers';
@@ -401,7 +401,7 @@ test('Options sizes a call from dollars, prices the chain and finds covered call
   await expect(o.locator('h2').first()).toContainText('Get paid to buy BTC at $30,000');
   // The step is 0.025 BTC, so 1,600 at $30,000 locks 1,500.
   await page.locator('#lockAmt').fill('1600');
-  await expect(o).toContainText('Then your 1,500 USDT0 back');
+  await expect(o).toContainText('then you get your 1,500 USDT0 back');
 
   await o.getByRole('link', { name: 'All options' }).click();
   await page.getByRole('button', { name: 'Buy the $2,200 call at 100' }).click();
@@ -1039,7 +1039,7 @@ test('waits for balances, hides dust without changing net worth and selects a fu
   await page.addInitScript((owner) => {
     const day = (ago) => new Date(Date.now() - ago * 864e5).toISOString().slice(0, 10);
     const days = [
-      { day: day(2), net: 90, Wallet: 90 },
+      { day: day(9), net: 90, Wallet: 90 },
       { day: day(1), net: 95, Wallet: 95 },
     ];
     localStorage.setItem('vess-history:' + owner, JSON.stringify(days));
@@ -1060,6 +1060,14 @@ test('waits for balances, hides dust without changing net worth and selects a fu
   // An incomplete scan must not be written into the history, but earlier days still draw the chart.
   await expect(page.locator('.notice').first()).toContainText('Some balances are missing');
   await expect(page.locator('.plot')).toBeVisible();
+  // Every value sits on its own day, also when the days between them were missed.
+  await expect(page.locator('.worth .dates span').first()).toHaveText(
+    new Date(Date.now() - 9 * 864e5).toLocaleDateString('en-GB', {
+      day: 'numeric',
+      month: 'short',
+      timeZone: 'UTC',
+    }),
+  );
   expect(await page.evaluate((a) => JSON.parse(localStorage.getItem('vess-history:' + a)).length, address)).toBe(
     2,
   );
@@ -1085,6 +1093,47 @@ test('waits for balances, hides dust without changing net worth and selects a fu
   await expect(page.locator('#fundToken')).toContainText('0xaf88');
 });
 
+test('Home reads the portfolio again without reloading the page, and keeps the figures until then', async ({
+  page,
+}) => {
+  let held = '99000000',
+    wait = null;
+  await page.route('https://api.routescan.io/**', async (route) => {
+    await wait;
+    await route.fulfill({
+      json: {
+        items: [
+          {
+            chainId: '1',
+            tokenAddress: '0x' + 'ab'.repeat(20),
+            tokenDecimals: 6,
+            tokenQuantity: held,
+            tokenPrice: '1',
+            tokenSymbol: 'USDC',
+          },
+        ],
+      },
+    });
+  });
+  await injectWallets(page);
+  await page.goto('/#portfolio');
+  await expect(page.locator('.again')).toHaveCount(0);
+  await connect(page);
+  const again = page.locator('.again');
+  await expect(again).toHaveText(/^Updated \d/);
+  // 99 USDC and what is on the exchanges.
+  await expect(page.locator('#hNet')).toHaveText('$254');
+  held = '250000000';
+  let finish;
+  wait = new Promise((done) => (finish = done));
+  await again.click();
+  await expect(again).toHaveText('Updating');
+  await expect(again).toBeDisabled();
+  await expect(page.locator('#hNet')).toHaveText('$254');
+  finish();
+  await expect(page.locator('#hNet')).toHaveText('$405');
+  await expect(again).toHaveText(/^Updated \d/);
+});
 test('Credit and Swap show funded networks first and preserve exact wallet units', async ({ page }) => {
   await injectWallets(page);
   await page.route('https://api.routescan.io/**', (route) =>
@@ -1674,19 +1723,12 @@ test('Perps sits in the same column as Credit and the size drives the margin', a
   await page.locator('#ppSide').getByRole('button', { name: 'Short' }).click();
   await expect(page.locator('#ppSum')).toContainText('$2,360');
 
-  // Leverage can be typed. Hyperliquid only takes whole numbers, and there is a most for each market.
-  const lever = page.getByLabel('Leverage, typed');
-  await lever.fill('8');
-  await expect(page.locator('#ppLev')).toHaveValue('8');
-  await expect(page.locator('#ppMargin')).toHaveText('$1,250');
-  await lever.fill('8.5');
-  await expect(page.locator('#ppLevNote')).toHaveText('Hyperliquid takes whole numbers');
-  await lever.fill('90');
-  await expect(page.locator('#ppLevNote')).toHaveText('25× is the most here');
-  await lever.fill('5');
-  await lever.press('Enter');
-  await expect(lever).toHaveValue('5');
-  await expect(page.locator('#ppLevNote')).toHaveText('');
+  // Hyperliquid only takes whole numbers, so the slider is all there is.
+  await expect(page.getByLabel('Leverage, typed')).toBeHidden();
+  await page.locator('#ppLev').press('ArrowRight');
+  await expect(page.locator('#ppLevN')).toHaveText('6×');
+  await page.locator('#ppLev').press('ArrowLeft');
+  await expect(page.locator('#ppLevN')).toHaveText('5×');
 
   // The size can be typed in the asset instead, and the dollars follow.
   await expect(page.locator('#ppEqv')).toHaveText('5 ETH');
@@ -1851,6 +1893,26 @@ test('One Hyperliquid approval lasts across reloads: open, close and cancel with
   await page.locator('#ppVenueBtn').click();
   await page.locator('#ppVenuePop').getByRole('button', { name: /GMX/ }).click();
   await expect(page.locator('#ppVenueBtn')).toContainText('GMX');
+  // GMX takes any leverage, so here it can be typed. The slider still goes by whole numbers.
+  const lever = page.getByLabel('Leverage, typed');
+  await expect(page.locator('#ppLevN')).toBeHidden();
+  await expect(page.locator('#ppLev')).toHaveAttribute('step', '1');
+  await lever.fill('900');
+  await expect(page.locator('#ppLevNote')).toContainText('× is the most here');
+  await lever.press('Enter');
+  await expect(page.locator('#ppLevNote')).toHaveText('');
+  // A click anywhere on the box leaves a blinking cursor behind the number, not a selection without one.
+  await lever.fill('12');
+  await lever.press('Enter');
+  await page.locator('.dial:has(#ppLev) .typed').click({ position: { x: 4, y: 20 } });
+  await expect(lever).toBeFocused();
+  expect(await lever.evaluate((e) => [e.selectionStart, e.selectionEnd, e.value])).toEqual([2, 2, '12']);
+  // With real keys, like a person would.
+  await lever.press('Backspace');
+  await lever.press('Backspace');
+  await lever.pressSequentially('2.5');
+  await lever.press('Enter');
+  await expect(lever).toHaveValue('2.5');
   await page.locator('#ppRows .t-see').first().click();
   await expect(page.locator('#ppVenueBtn')).toContainText('Hyperliquid');
 
@@ -2101,12 +2163,48 @@ test('The options chart shows prices, volatility, payoff and open interest', asy
   const before = +(await aim.getAttribute('aria-valuenow'));
   await aim.press('ArrowUp');
   await expect.poll(async () => +(await aim.getAttribute('aria-valuenow'))).toBeGreaterThan(before);
+  // What if: the price can be typed, and an earlier day chosen. Until the last day the option is worth more.
+  const half = page.locator('.pair > *').filter({ has: page.getByLabel('Example price for ETH') }),
+    what = half.locator('.caption'),
+    result = half.locator('.result');
+  await page.locator('#optAmt').fill('100');
+  await half.locator('.typed-in').click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.type('2600');
+  await expect(what).toContainText('If ETH is $');
+  await expect(aim).toHaveAttribute('aria-valuenow', '2600');
+  const atEnd = async () => +(await result.textContent()).replace(/[^\d.]/g, '');
+  await expect.poll(atEnd).toBeGreaterThan(100);
+  const end = await atEnd();
+  await expect(half.locator('.under')).toContainText(/^\+\$[\d,]+ profit, [\d.]+× what you paid$/);
+  await expect(aim).toContainText('+$');
+  for (let i = 0; i < 12; i++) await aim.press('ArrowLeft');
+  await expect(what).toContainText(', about');
+  await expect.poll(atEnd).toBeGreaterThan(end);
+  await aim.press('ArrowRight');
+  // It moves by hand as well, up and down and sideways, and by a click on the days ahead.
+  await aim.hover();
+  const spot = await aim.boundingBox();
+  await page.mouse.move(spot.x + spot.width / 2, spot.y + spot.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(spot.x + spot.width / 2 - 40, spot.y + 90, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => +(await aim.getAttribute('aria-valuenow'))).toBeLessThan(2600);
+  const dragged = await aim.getAttribute('aria-valuetext');
+  const view = await chart.locator('.candles').boundingBox();
+  await page.mouse.click(spot.x + spot.width / 2 - 20, view.y + 60);
+  await expect(aim).not.toHaveAttribute('aria-valuetext', dragged);
+  // Nothing below zero, typed or pasted.
+  await page.locator('#optAmt').fill('');
+  await page.locator('#optAmt').pressSequentially('-60e');
+  await expect(page.locator('#optAmt')).toHaveValue('60');
   await chart.getByRole('button', { name: 'Volatility' }).click();
   await expect(chart).toContainText(/priced for 5\d% a year/);
   await expect(chart).toContainText('Volatility was lower on 100% of days in the past year.');
   await chart.getByRole('button', { name: 'By strike' }).click();
   await expect(chart).toContainText('Now $2,000');
   await chart.getByRole('button', { name: 'Payoff' }).click();
+  await expect(chart).toContainText('Example $');
   await chart.locator('.plot-box').press('ArrowRight');
   await expect(chart.locator('.tip')).toContainText('Today');
   await chart.getByRole('button', { name: 'Open interest' }).click();
@@ -2198,9 +2296,17 @@ test('Multiply always opens something new, and an open position is changed in it
   await expect(manage).toContainText('$1,000 to $2,0');
   // Moving this slider leaves the one on top alone.
   await expect(page.locator('#levL')).toHaveValue('2');
-  await page.locator('.dial:has(#levL) .typed input').fill('2.35');
-  await page.keyboard.press('Enter');
-  await expect(page.locator('#levL')).toHaveValue('2.35');
+  // The slider goes from one whole number to the next, and the box under it takes what lies in between.
+  const typed = page.locator('.dial:has(#levL) .typed input');
+  await expect(page.locator('.dial:has(#levL)')).toContainText(/Max \d+×/);
+  await page.locator('#levL').press('ArrowRight');
+  await expect(typed).toHaveValue('3');
+  await typed.click();
+  await typed.press('Backspace');
+  await typed.pressSequentially('2.35');
+  await typed.press('Enter');
+  await expect(typed).toHaveValue('2.35');
+  await expect(page.locator('#levL')).toHaveValue('2');
   await manage.getByRole('button', { name: 'Close' }).first().click();
   await expect(manage).toContainText('Pays back $1,000');
   await expect(manage.locator('.go')).toBeEnabled();
@@ -2700,6 +2806,46 @@ test('What the wallet does not have comes first, on the page and in the window t
     await expect(page.locator(box)).toContainText('You need 50 ');
     await expect(page.locator(go)).toHaveText(text);
     await expect(page.locator(go)).toBeEnabled();
+  }
+});
+
+test('Leverage is offered in whole numbers', () => {
+  for (const ltv of [0.5, 0.7, 0.86, 0.945]) {
+    const most = maxLeverage(ltv);
+    if (most >= 2) expect(most % 1).toBe(0);
+  }
+  expect(wholeSteps(1.1, 4)).toEqual({ min: 2, max: 4 });
+  expect(wholeSteps(1.1, 2)).toEqual({ min: 1, max: 2 });
+  expect(wholeSteps(1.1, 1.8)).toEqual({ min: 1, max: 2 });
+  expect(wholeSteps(1, 25)).toEqual({ min: 1, max: 25 });
+});
+
+test('No box for an amount takes a minus or a letter', async ({ page }) => {
+  for (const [hash, box] of [
+    ['yield', '#vaultAmt'],
+    ['yield/explore', '#hedgeAmt'],
+    ['lend', '#lendAmt'],
+    ['borrow', '#collateral'],
+    ['leverage', '#levDep'],
+    ['perps', '#ppSz'],
+    ['swap', '#swAmt'],
+  ]) {
+    await page.goto('/?' + hash + '#' + hash);
+    const input = page.locator(box);
+    await expect(input).toBeVisible();
+    await input.click();
+    await input.press('ControlOrMeta+a');
+    await input.pressSequentially('-1e2');
+    await expect(input, hash).toHaveValue('12');
+    // Pasted figures keep their meaning.
+    for (const [pasted, kept] of [
+      ['-60', '60'],
+      ['$1,234.50', '1234.50'],
+    ]) {
+      await input.press('ControlOrMeta+a');
+      await page.evaluate((text) => document.execCommand('insertText', false, text), pasted);
+      await expect(input, hash).toHaveValue(kept);
+    }
   }
 });
 

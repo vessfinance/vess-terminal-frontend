@@ -348,6 +348,36 @@ body::before {
   font-size: 17px;
   color: var(--mute);
 }
+/* reads the portfolio again, without making the line it sits on any taller */
+.again {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin: -12px 0 -12px 6px;
+  padding: 0 10px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  vertical-align: middle;
+}
+.again:not(:disabled):hover {
+  color: var(--fg);
+}
+.again svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.again[aria-busy='true'] svg {
+  animation: spin 0.9s linear infinite;
+}
 .figure {
   display: flex;
   align-items: baseline;
@@ -562,7 +592,8 @@ select.unit {
   min-width: 1ch;
   max-width: 7ch;
   field-sizing: content;
-  padding: 0;
+  /* room for the cursor behind the last digit */
+  padding: 0 2px 0 0;
   border: 0;
   outline: 0;
   background: none;
@@ -570,12 +601,18 @@ select.unit {
   font: inherit;
   font-variant-numeric: tabular-nums;
   cursor: text;
+  caret-color: var(--accent);
 }
 @supports (field-sizing: content) {
   .typed input,
   .dial .typed input {
     width: auto;
   }
+}
+#ppLevN {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 40px;
 }
 #ppLevNote {
   color: var(--mute);
@@ -1855,10 +1892,48 @@ a.holding:hover b {
   font-size: 15px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   cursor: ns-resize;
   pointer-events: auto;
   touch-action: none;
   transform: translate(-50%, -50%);
+}
+.aim.any {
+  cursor: move;
+}
+.aim span {
+  margin-left: 8px;
+  font-weight: 500;
+  opacity: 0.72;
+}
+/* a figure inside a sentence that can be typed over */
+.typed-in {
+  border-bottom: 1px solid rgb(var(--tone) / 0.4);
+  color: var(--fg);
+}
+.typed-in:hover,
+.typed-in:focus-within {
+  border-color: var(--accent);
+}
+.typed-in input {
+  width: 4.5em;
+  padding: 0 2px 0 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  font-variant-numeric: tabular-nums;
+  caret-color: var(--accent);
+  cursor: text;
+}
+@supports (field-sizing: content) {
+  .typed-in input {
+    width: auto;
+    min-width: 1ch;
+    field-sizing: content;
+  }
 }
 .candles-ohlc,
 .candles-note {

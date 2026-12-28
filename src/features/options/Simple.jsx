@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Amount, Bone, Examples, Facts, FootBones, Go, Result, setAmount } from '../../components/ui.jsx';
 import { dollars } from '../../terminal/format.js';
+import { worthOf } from '../../terminal/optionChart.js';
 import { amount, cents, chanceAbove, day, price } from './common.js';
 import Need, { needAction } from '../../components/Need.jsx';
 import Chart from './Chart.jsx';
@@ -113,6 +114,30 @@ function Waiting({ s, text, ...shape }) {
 const stepOf = (spot) =>
   10 ** (Math.floor(Math.log10(spot)) - 2) * (spot / 10 ** Math.floor(Math.log10(spot)) > 4 ? 5 : 1);
 const sizeText = (n) => amount(n);
+// The example price in the middle of a sentence, for someone who would rather type it than drag it.
+function PriceBox({ label, value, least, most, onChange }) {
+  const [text, setText] = useState(null);
+  return (
+    <span className="typed-in">
+      $
+      <input
+        inputMode="decimal"
+        autoComplete="off"
+        maxLength="12"
+        aria-label={label}
+        value={text ?? price(value).slice(1)}
+        onFocus={() => setText(String(+value.toPrecision(8)))}
+        onChange={(e) => {
+          setText(e.target.value);
+          // Half a number is not a price yet.
+          if (+e.target.value >= least) onChange(Math.min(most, +e.target.value));
+        }}
+        onKeyDown={(e) => e.key === 'Enter' && e.target.blur()}
+        onBlur={() => setText(null)}
+      />
+    </span>
+  );
+}
 
 export function Buy({ s, act }) {
   const [target, setTarget] = useState(null);
@@ -137,8 +162,14 @@ export function Buy({ s, act }) {
   const likely = spot * (1 + side * 1.05 * swing),
     beyond = breakeven + (breakeven - spot) * 0.5;
   const auto = Math.round((put ? Math.min(likely, beyond) : Math.max(likely, beyond)) / step) * step;
-  const top = target?.key === under + s.exp ? target.value : Math.max(step, auto);
-  const back = Math.max(0, side * (top - strike)) * size;
+  // What if: a price, and the day it is there. Before the last day the option can be sold, and time is still worth
+  // something, so its value is an estimate at today's volatility.
+  const mine = target?.key === under + s.exp ? target : null,
+    top = mine?.value ?? Math.max(step, auto),
+    at = mine?.at > Date.now() / 1000 ? mine.at : null;
+  const back = size * worthOf(!put, top, strike, at ? s.iv : 0, at ? (s.exp - at) / (365 * 86400) : 0),
+    gain = back - cost;
+  const aim = (value, when = at) => setTarget({ key: under + s.exp, value, at: when });
   const above = chanceAbove(spot, breakeven, s.iv * Math.sqrt(s.left / 365));
   const chance = above == null ? null : Math.round((put ? 1 - above : above) * 100);
   const free = s.derive?.known ? Math.max(0, ...Object.values(s.derive.free), 0) : null;
@@ -174,7 +205,9 @@ export function Buy({ s, act }) {
         {under} {put ? 'below' : 'above'} {price(strike)} by {ends}
       </Title>
       <p className="why">
-        {under} is at {price(spot)}.{size > 0 && ` You get a ${sizeText(size)} ${under} ${put ? 'put' : 'call'}.`}
+        {under} is at {price(spot)}.
+        {size > 0 &&
+          ` You get a ${sizeText(size)} ${under} ${put ? 'put' : 'call'}, at ${price(cost / size)} per ${under}.`}
       </p>
       <div className="picks">
         <Pick
@@ -233,24 +266,45 @@ export function Buy({ s, act }) {
         </div>
         <div>
           <span className="caption">
-            If {under} is {price(top)} on {ends}
+            If {under} is{' '}
+            <PriceBox
+              label={'Example price for ' + under}
+              value={top}
+              least={spot / 5}
+              most={spot * 5}
+              onChange={aim}
+            />{' '}
+            on {at ? day(at) + ', about' : ends}
           </span>
           <div className={back <= cost ? 'dim' : ''}>
             <Result>{dollars(back)}</Result>
           </div>
           <div className="under">
-            <span>{cost > 0 ? (back / cost).toFixed(1) : '0.0'}× what you paid</span>
+            {cost > 0 ? (
+              <span>
+                {gain >= 0 ? '+' + dollars(gain) + ' profit' : dollars(-gain) + ' loss'},{' '}
+                {(back / cost).toFixed(1)}× what you paid
+              </span>
+            ) : (
+              <span>Enter an amount to see it</span>
+            )}
           </div>
         </div>
       </div>
       <Chart
-        {...{ s, spot, swing, step, target: top }}
+        {...{ s, spot, swing, step }}
+        what={{
+          target: top,
+          at,
+          days: true,
+          note: cost > 0 ? (gain >= 0 ? '+' : '−') + dollars(Math.abs(gain)) : '',
+          onTarget: aim,
+        }}
         trade={{ call: !put, bought: true, k: strike, exp: s.exp, size, paid: cost, each: s.row.ask, iv: s.iv }}
         lines={[
           { price: strike, title: 'Strike', plain: true },
-          { price: breakeven, title: put ? 'Profit below' : 'Profit above' },
+          { price: breakeven, title: 'Break-even' },
         ]}
-        onTarget={(value) => setTarget({ key: under + s.exp, value })}
       />
       <Facts
         items={[
@@ -263,7 +317,7 @@ export function Buy({ s, act }) {
       <div className="foot">
         <p className={notice?.error ? 'caution' : ''} role="status">
           {text ||
-            `Profit ${put ? 'below' : 'above'} ${price(breakeven)}.${chance == null ? '' : ` The chance is about ${chance}%.`}`}
+            `Profit ${put ? 'below' : 'above'} ${price(breakeven)} on ${ends}.${chance == null ? '' : ` The chance is about ${chance}%.`}`}
         </p>
         <Go
           id="optGo"
@@ -318,6 +372,7 @@ export function Earn({ s, act }) {
   const top =
     target?.key === under + s.expiry ? target.value : Math.max(step, Math.round((spot * 1.04) / step) * step);
   const past = put ? top < strike : top > strike;
+  const aim = (value) => setTarget({ key: under + s.expiry, value });
   // The closest contract on Derive says how volatile this strike is priced.
   const near = s.smile?.reduce((a, p) => (Math.abs(p[0] - strike) < Math.abs(a[0] - strike) ? p : a), [Infinity]);
   const above = chanceAbove(spot, strike, swing),
@@ -426,13 +481,22 @@ export function Earn({ s, act }) {
           <Result>{get == null || !s.locks ? '$0' : get < 100 ? cents(get) : dollars(get)}</Result>
           <div className="under">
             <span>
-              {!s.locks
-                ? ' '
-                : past
-                  ? put
-                    ? `Then ${amount(s.size)} ${under} on ${ends}`
-                    : `Then ${dollars(strike * s.size)} for your ${under} on ${ends}`
-                  : `Then your ${amount(s.locks)} ${unit} back on ${ends}`}
+              If {under} is{' '}
+              <PriceBox
+                label={'Example price for ' + under}
+                value={top}
+                least={spot / 5}
+                most={spot * 5}
+                onChange={aim}
+              />{' '}
+              on {ends}
+              {s.locks > 0 &&
+                ', then you get ' +
+                  (past
+                    ? put
+                      ? `${amount(s.size)} ${under}`
+                      : `${dollars(strike * s.size)} for your ${under}`
+                    : `your ${amount(s.locks)} ${unit} back`)}
             </span>
           </div>
         </div>
@@ -449,7 +513,11 @@ export function Earn({ s, act }) {
         />
       )}
       <Chart
-        {...{ s, spot, swing, step, target: top }}
+        {...{ s, spot, swing, step }}
+        what={{
+          target: top,
+          onTarget: aim,
+        }}
         trade={{
           call: !put,
           bought: false,
@@ -462,7 +530,6 @@ export function Earn({ s, act }) {
           iv: near?.[1],
         }}
         lines={[{ price: strike, title: put ? 'You buy below' : 'You sell above' }]}
-        onTarget={(value) => setTarget({ key: under + s.expiry, value })}
       />
       <div className="foot">
         <div className="say">

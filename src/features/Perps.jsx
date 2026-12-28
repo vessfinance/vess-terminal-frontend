@@ -261,7 +261,8 @@ export default function Perps({ view, terminal }) {
             <div>
               <span>
                 Leverage
-                <span className="typed">
+                <b id="ppLevN">5×</b>
+                <span className="typed" hidden>
                   <input
                     id="ppLevX"
                     inputMode="decimal"

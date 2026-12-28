@@ -301,6 +301,8 @@ export function chartTools(chart, candles, volume, box, fit = (base) => base()) 
       prices.stop();
       tag.remove();
     },
+    // What `fit` wants to see has changed.
+    refit: () => prices.refit(),
     // A new market or timeframe: hand-drawn lines belong to the old one.
     setBars(next, same) {
       bars = next;

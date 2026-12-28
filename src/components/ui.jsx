@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import Coin from './Coin.jsx';
 import { Figure } from './motion.jsx';
+import { wholeSteps } from '../terminal/lev.js';
 
 // Shared pieces of the calm layout: big amounts, one route line, a comparison that folds open, one button.
 export const grouped = (value) => {
@@ -174,7 +175,6 @@ function Typed({ label, value, min, max, onChange }) {
         autoComplete="off"
         aria-label={label + ', typed'}
         value={text ?? (Number.isFinite(value) ? String(+value.toFixed(2)) : '')}
-        onFocus={(e) => e.target.select()}
         onChange={(e) => {
           const next = e.target.value.replace(',', '.');
           if (!/^\d{0,4}(\.\d{0,2})?$/.test(next)) return;
@@ -192,19 +192,21 @@ function Typed({ label, value, min, max, onChange }) {
   );
 }
 // typed: what comes after the figure, when it can be typed as well.
+// typed: a leverage. The slider moves by whole numbers and the figure under it takes anything in between.
 export function Slider({ id, label, value, min, max, step, left, right, onChange, loading, typed }) {
+  const range = typed ? wholeSteps(min, max) : { min, max };
   return (
     <div className="dial">
       <input
         type="range"
         id={id}
         aria-label={label}
-        min={min}
-        max={max}
-        step={step}
-        value={Math.min(Math.max(value, min), max)}
+        min={range.min}
+        max={range.max}
+        step={typed ? 1 : step}
+        value={Math.min(Math.max(value, range.min), range.max)}
         disabled={loading}
-        onChange={(e) => onChange(+e.target.value)}
+        onChange={(e) => onChange(Math.min(Math.max(+e.target.value, min), max))}
       />
       <div>
         <span>

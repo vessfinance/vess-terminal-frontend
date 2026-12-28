@@ -369,6 +369,7 @@ function renderHome() {
     const last = holdingsStore.get();
     if (last?.owner !== home.owner)
       holdingsStore.set({ owner: home.owner, loading: true, days: readHistory(home.owner).length });
+    else if (!last.loading && !last.refreshing) holdingsStore.set({ ...last, refreshing: true });
     return;
   }
   const shares = new Set(home.vaults.map((v) => v.contract?.toLowerCase()));
@@ -406,6 +407,7 @@ function renderHome() {
     change: history.length > 1 ? net - history[0].net : null,
     since: history[0]?.day,
     history: history.map((r) => r.net),
+    dates: history.map((r) => Date.parse(r.day)),
     profit: open.length ? open.reduce((sum, g) => sum + g.profit, 0) : null,
     ideas: Portfolio.comparisons(items, { ...data, rates: data.loans }, fits),
     vaultClaim: home.vaults.find((v) => v.claim > 0) || null,
@@ -419,7 +421,9 @@ function renderHome() {
   });
 }
 export const homeActions = {
+  // Everything is read again. The figures on screen stay until the new ones are complete.
   refresh() {
+    if (home.loading) return;
     homeDirty();
     renderHome();
   },

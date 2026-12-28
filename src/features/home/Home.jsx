@@ -19,8 +19,8 @@ const signed = (n) =>
   (n < 0 ? '−' : '+') +
   '$' +
   Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const line = (values, width, y) =>
-  'M' + values.map((v, i) => ((i / (values.length - 1)) * width).toFixed(1) + ' ' + y(v).toFixed(1)).join('L');
+const line = (values, width, y, x = (i) => i / (values.length - 1)) =>
+  'M' + values.map((v, i) => (x(i) * width).toFixed(1) + ' ' + y(v).toFixed(1)).join('L');
 
 // Cents matter while there is little.
 const sum = (n) => (n && Math.abs(n) < 100 ? money(Math.abs(n)) : dollars(n));
@@ -45,7 +45,8 @@ function Spark({ values, plain }) {
 }
 
 const HEIGHT = 220;
-function Chart({ values, end }) {
+// dates: when each value was noted. Days without a visit have none, so the line passes over them.
+function Chart({ values, dates }) {
   const [at, setAt] = useState(null);
   const low = Math.min(...values),
     high = Math.max(...values),
@@ -59,15 +60,17 @@ function Chart({ values, end }) {
   const ticks = [];
   for (let v = Math.ceil(bottom / step) * step; v < top - step * 0.1; v += step) ticks.push(v);
   const last = values.length - 1,
-    day = (i) => shortDate(end - (last - i) * 864e5),
-    place = at == null ? '' : at / last < 0.12 ? 'first' : at / last > 0.88 ? 'last' : '';
+    x = (i) => (dates[i] - dates[0]) / (dates[last] - dates[0]),
+    day = (i) => shortDate(dates[i]),
+    place = at == null ? '' : x(at) < 0.12 ? 'first' : x(at) > 0.88 ? 'last' : '';
   return (
     <div className="worth">
       <div
         className="plot"
         onPointerMove={(e) => {
-          const box = e.currentTarget.getBoundingClientRect();
-          setAt(Math.min(last, Math.max(0, Math.round(((e.clientX - box.left) / box.width) * last))));
+          const box = e.currentTarget.getBoundingClientRect(),
+            here = (e.clientX - box.left) / box.width;
+          setAt(dates.reduce((a, _, i) => (Math.abs(x(i) - here) < Math.abs(x(a) - here) ? i : a), 0));
         }}
         onPointerLeave={() => setAt(null)}
       >
@@ -82,10 +85,10 @@ function Chart({ values, end }) {
           role="img"
           aria-label="Net worth over the past month"
         >
-          <path d={line(values, 776, y)} />
+          <path d={line(values, 776, y, x)} />
         </svg>
         {at != null && (
-          <div className="cursor" style={{ left: (at / last) * 100 + '%' }}>
+          <div className="cursor" style={{ left: x(at) * 100 + '%' }}>
             <span className={place}>
               {day(at)}, {dollars(values[at])}
             </span>
@@ -94,9 +97,29 @@ function Chart({ values, end }) {
       </div>
       <div className="dates">
         <span>{day(0)}</span>
-        <span>Today</span>
+        <span>{Date.now() - dates[last] < 864e5 ? 'Today' : day(last)}</span>
       </div>
     </div>
+  );
+}
+
+const clock = (at) => new Date(at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+function Again({ busy, at, onClick }) {
+  return (
+    <button
+      type="button"
+      className="again"
+      aria-label="Refresh"
+      title="Refresh"
+      aria-busy={busy}
+      disabled={busy}
+      onClick={onClick}
+    >
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M13.6 8a5.6 5.6 0 1 1-1.7-4M13.6 1.6v3.2h-3.2" />
+      </svg>
+      {busy ? 'Updating' : at && 'Updated ' + clock(at)}
+    </button>
   );
 }
 
@@ -243,7 +266,12 @@ export default function Home({ view, terminal }) {
     <div id="homeView" aria-busy={loading}>
       <div className="pair">
         <div>
-          <span className="caption">Net worth</span>
+          <span className="caption">
+            Net worth
+            {owner && !loading && (
+              <Again busy={!!info.refreshing} at={info.at} onClick={() => terminal.home.refresh()} />
+            )}
+          </span>
           <div className="figure" id="hNet">
             <strong>{loading ? <Bone /> : sum(shown.net)}</strong>
           </div>
@@ -286,7 +314,7 @@ export default function Home({ view, terminal }) {
           </div>
         </div>
       )}
-      {!loading && shown.history.length > 1 && <Chart values={shown.history} end={Date.now()} />}
+      {!loading && shown.history.length > 1 && <Chart values={shown.history} dates={shown.dates} />}
       {!loading && <Foot owner={owner} info={info} terminal={terminal} />}
       {!loading &&
         info?.notes?.map((note) => (
@@ -351,7 +379,7 @@ const TOOL_LOGO = /^https:\/\/raw\.githubusercontent\.com\/lifinance\//;
 function when(at) {
   const date = new Date(at),
     days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / DAY);
-  if (days < 1) return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (days < 1) return clock(at);
   return days === 1 ? 'Yesterday' : dayOf(at);
 }
 // Which protocols this wallet used through Vess, and what it did there. A line opens its transaction, if it has one.

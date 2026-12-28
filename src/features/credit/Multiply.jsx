@@ -287,7 +287,6 @@ export default function Multiply({ view, kind, actions }) {
           value={s.L || 1}
           min={s.min || 1}
           max={s.max || 2}
-          step={0.05}
           left="Leverage"
           typed={{ value: s.L, after: s.borrows ? 'borrowing ' + worth(s.borrows) : '' }}
           right={'Max ' + times(s.max)}
@@ -473,10 +472,9 @@ function Manage({ e, kind, act, busy }) {
           value={lever}
           min={mode === 'roll' ? 1.1 : p.min}
           max={p.max}
-          step={0.05}
           left="Leverage"
           typed={{ value: mode === 'adjust' && L == null ? p.now.lev : lever }}
-          right={'Max ' + times(p.max)}
+          right={'Max ' + times(p.max >= 2 ? Math.floor(p.max) : p.max)}
           onChange={setL}
         />
       )}
