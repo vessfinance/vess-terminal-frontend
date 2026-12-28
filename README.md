@@ -118,3 +118,9 @@ Open [the production preview](http://localhost:4173). The HTML mount point lives
 | Swap, funding and withdrawal | LI.FI, exchange APIs and on-chain balance and receipt checks                                                            |
 
 The frontend connects directly to some providers in addition to the Vess API. Production hosting needs to allow these HTTPS and WebSocket destinations. The existing server's content security policy documents those origins.
+
+## Privacy
+
+Run `npm run tacit` before starting the dev server to enable the separate Tacit wallet for private borrowing, swaps and Starfish deposits. Production requires a dedicated signing origin. Credit → RAILGUN supports shielding 15 token and network pairs across five networks, local receiving address checks, CSV receipts, and provider panels for staking and proof status. Private spending still requires a RAILGUN wallet.
+
+Privacy → Home → Load DefiLlama protocols searches the catalog from `GET /api/privacy/protocols`. Data-only listings cannot request signatures. Private Spot, Perps and Options support Paradex sessions. Hyperliquid trading is public even with confidential NEAR funding. Credit includes Alpend for eligible Loop wallets. Alpend, Hinkal, Privacy Cash and Umbra Cash load only on request in isolated provider panels. See [privacy coverage and setup](PRIVACY.md) for the privacy switch, provider visibility, supported tokens, account requirements and deployment checks.

@@ -1,4 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
+import { privacyOn, guardPrivacy } from './privacy/mode.js';
+import PrivateView from './privacy/PrivateView.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import Topbar from './components/Topbar.jsx';
 import Notices from './components/Notices.jsx';
@@ -31,6 +33,7 @@ const routes = {
   '#leverage': 'lev',
   '#perps': 'perps',
   '#swap': 'swap',
+  '#swap/spot': 'swap',
   '#pt': 'pt',
   '#fixed': 'fixed',
   '#options': 'options',
@@ -48,7 +51,9 @@ const titles = {
 };
 function currentRoute(previous) {
   if (location.hash === '#portfolio') history.replaceState(null, '', '#home');
-  if (location.hash === '#yield/portfolio') history.replaceState(null, '', '#positions');
+  if (!privacyOn && location.hash === '#yield/portfolio') history.replaceState(null, '', '#positions');
+  if (privacyOn && /^#yield(?:\/|$)/.test(location.hash)) history.replaceState(null, '', '#credit');
+  if (privacyOn && location.hash.startsWith('#credit/')) return { view: 'lend', hash: location.hash };
   const view = location.hash.startsWith('#yield/') ? 'yield' : routes[location.hash];
   return view ? { view, hash: location.hash } : previous || { view: 'home', hash: '' };
 }
@@ -78,6 +83,10 @@ export default function App() {
   }
   useLayoutEffect(() => {
     document.body.dataset.view = view;
+    if (privacyOn) {
+      window.scrollTo(0, 0);
+      return;
+    }
     if (!terminal) return;
     const changed = previous.current !== view;
     previous.current = view;
@@ -107,13 +116,16 @@ export default function App() {
     media.addEventListener('change', close);
     // Trading controllers bind once after the view elements exist. Keep all tickets
     // mounted so route changes preserve pending actions, drafts and wallet listeners.
-    import('./terminal/bootstrap.js')
-      .then(({ terminal }) => setTerminal(terminal))
-      .catch((e) => {
-        console.error('Terminal initialization failed', e);
-        setFailed(true);
-      });
+    if (!privacyOn)
+      import('./terminal/bootstrap.js')
+        .then(({ terminal }) => setTerminal(terminal))
+        .catch((e) => {
+          console.error('Terminal initialization failed', e);
+          setFailed(true);
+        });
+    const stop = guardPrivacy();
     return () => {
+      stop();
       window.removeEventListener('hashchange', navigate);
       document.removeEventListener('keydown', escape);
       media.removeEventListener('change', close);
@@ -121,35 +133,55 @@ export default function App() {
   }, []);
   return (
     <>
-      <WalletDialog />
-      <WithdrawalDialog />
-      <FundingDialog />
+      {!privacyOn && (
+        <>
+          <link rel="preload" href="/api/rates" as="fetch" crossOrigin="anonymous" />
+          <link rel="preconnect" href="https://fonts.googleapis.com" />
+          <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+          <link
+            href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,500;12..96,600;12..96,700;12..96,800&family=JetBrains+Mono:wght@400;500;600&display=swap"
+            rel="stylesheet"
+          />
+          <WalletDialog />
+          <WithdrawalDialog />
+          <FundingDialog />
+        </>
+      )}
       <Sidebar section={section} close={close} compact={compact} toggle={toggle} />
       <main className="main tw:min-w-0" inert={drawer}>
         <Topbar title={titles[section]} terminal={terminal} drawer={drawer} open={() => setDrawer(true)} />
-        <ReviewDialog />
-        <div className="wrap tw:mx-auto tw:max-w-[1320px] tw:px-7">
-          {failed && (
-            <p role="alert" className="lv-over">
-              The terminal could not start. Reload the page before trading.
-            </p>
-          )}
-          <Notices />
-          <CreditNav view={view} />
-          <Home view={view} />
-          {view === 'yield' && <Yield hash={route.hash} terminal={terminal} />}
-          <Perps view={view} />
-          <Options view={view} />
-          <Swap view={view} />
-          <FixedRates view={view} />
-          <PTLoop view={view} />
-          <Borrow view={view} refreshQuote={terminal?.refreshBorrowQuote} />
-          <Leverage view={view} />
-          <Lend view={view} />
-          <CreditPositions view={view} />
-        </div>
+        {privacyOn ? (
+          <PrivateView
+            market={route.hash.split('/')[1]}
+            section={route.hash === '#swap/spot' ? 'spot' : section}
+          />
+        ) : (
+          <>
+            <ReviewDialog />
+            <div className="wrap tw:mx-auto tw:max-w-[1320px] tw:px-7">
+              {failed && (
+                <p role="alert" className="lv-over">
+                  The terminal could not start. Reload the page before trading.
+                </p>
+              )}
+              <Notices />
+              <CreditNav view={view} />
+              <Home view={view} />
+              {view === 'yield' && <Yield hash={route.hash} terminal={terminal} />}
+              <Perps view={view} />
+              <Options view={view} />
+              <Swap view={view} />
+              <FixedRates view={view} />
+              <PTLoop view={view} />
+              <Borrow view={view} refreshQuote={terminal?.refreshBorrowQuote} />
+              <Leverage view={view} />
+              <Lend view={view} />
+              <CreditPositions view={view} />
+            </div>
+          </>
+        )}
       </main>
-      <Orders />
+      {!privacyOn && <Orders />}
       <div id="step" role="status" aria-live="polite"></div>
     </>
   );

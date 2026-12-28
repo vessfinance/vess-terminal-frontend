@@ -1,3 +1,4 @@
+import { localTacit } from './scripts/tacitOrigin.mjs';
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -13,8 +14,11 @@ export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), 'VESS_');
   const proxy = { '/api': { target: env.VESS_API_URL || 'http://127.0.0.1:3000', changeOrigin: true } };
   return {
+    worker: { format: 'es' },
+    resolve: { alias: { assert: 'assert/', stream: 'readable-stream' } },
     plugins: [
       react(),
+      localTacit(),
       tailwindcss(),
       { name: 'terminal-entry', configureServer: serveTerminal, configurePreviewServer: serveTerminal },
     ],

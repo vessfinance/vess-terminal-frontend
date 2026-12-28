@@ -1,3 +1,5 @@
+import { privacyOn } from '../privacy/mode.js';
+
 export default function Sidebar({ section, close, compact, toggle }) {
   const label = compact ? 'Expand sidebar' : 'Collapse sidebar';
   return (
@@ -74,19 +76,21 @@ export default function Sidebar({ section, close, compact, toggle }) {
             </svg>
             <span>Credit</span>
           </a>
-          <a
-            aria-label="Yield"
-            title="Yield"
-            href="#yield"
-            data-view="yield"
-            className={section === 'yield' ? 'on' : ''}
-            aria-current={section === 'yield' ? 'page' : undefined}
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M4 20h16M12 20v-7M12 13C6 13 4 10 4 6c5 0 8 2 8 7ZM12 11c0-5 3-8 9-8 0 5-3 8-9 8Z" />
-            </svg>
-            <span>Yield</span>
-          </a>
+          {!privacyOn && (
+            <a
+              aria-label="Yield"
+              title="Yield"
+              href="#yield"
+              data-view="yield"
+              className={section === 'yield' ? 'on' : ''}
+              aria-current={section === 'yield' ? 'page' : undefined}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M4 20h16M12 20v-7M12 13C6 13 4 10 4 6c5 0 8 2 8 7ZM12 11c0-5 3-8 9-8 0 5-3 8-9 8Z" />
+              </svg>
+              <span>Yield</span>
+            </a>
+          )}
           <a
             aria-label="Perps"
             title="Perps"
