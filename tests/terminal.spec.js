@@ -2263,6 +2263,23 @@ test('The options chart shows prices, volatility, payoff and open interest', asy
   await expect(page.locator('#chainPage .graphs')).toBeVisible();
 });
 
+test('Covered calls show the newest price when the Rysk list is an old snapshot', async ({ page }) => {
+  let asked = 0;
+  await page.route('**/api/options/rysk', (route) => {
+    const old = asked++ === 0;
+    return route.fulfill({
+      json: {
+        rows: market.rysk.map((r) => ({ ...r, spot: old ? r.spot * 0.9 : r.spot })),
+        at: Date.now() - (old ? 36e5 : 0),
+      },
+    });
+  });
+  await page.goto('/#options/calls');
+  await expect.poll(() => asked, { timeout: 8000 }).toBeGreaterThan(1);
+  const { spot, underlying } = market.rysk.find((r) => r.type === 'call');
+  await expect(page.locator('#optionsPage')).toContainText(underlying + ' is at $' + spot.toFixed(2));
+});
+
 test('The full options chain opens with an order ready and goes back to where it was opened', async ({ page }) => {
   await page.goto('/#options/down');
   await page.getByRole('link', { name: 'All options' }).click();

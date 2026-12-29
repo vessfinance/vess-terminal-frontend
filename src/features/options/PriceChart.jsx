@@ -168,7 +168,9 @@ export default function PriceChart({
             last = list.at(-1).time,
             digits = decimals(list.at(-1).close);
           const steps = Math.min(900, Math.max(2, Math.round((exp - last) / every)));
-          api.list = list;
+          // A copy: the live price below moves the last candle, and the loaded list is shared.
+          api.list = list.map((b) => ({ ...b }));
+          api.asset = asset;
           api.steps = steps;
           api.whole = last + steps * every >= exp - every;
           api.bars.applyOptions({ priceFormat: { type: 'price', precision: digits, minMove: 10 ** -digits } });
@@ -223,11 +225,12 @@ export default function PriceChart({
   useEffect(() => {
     const api = chart.current,
       last = api?.list.at(-1);
-    if (!last || !(spot > 0) || state) return;
+    // Right after a switch the old asset's candles are still here, with the new asset's price.
+    if (!last || !(spot > 0) || state || api.asset !== asset) return;
     Object.assign(last, { close: spot, high: Math.max(last.high, spot), low: Math.min(last.low, spot) });
     const { time, open, high, low, close } = last;
     api.bars.update({ time, open, high, low, close });
-  }, [spot, state]);
+  }, [spot, state, asset]);
 
   // The prices on the side make room for the example, but hold still while it is being dragged.
   const dragging = useRef(false);

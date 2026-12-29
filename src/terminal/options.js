@@ -75,6 +75,18 @@ const indexUnders = () =>
   op.index?.underlyings.length ? op.index.underlyings.map((x) => x.u).sort((a, b) => rank(a) - rank(b)) : [op.u];
 const indexPrices = () => Object.fromEntries((op.index?.underlyings || []).map((x) => [x.u, x.idx]));
 
+// Rysk's list can be a snapshot from a while ago. The newest price known for the asset is shown, whoever it came from.
+function newestPrice(u, listed) {
+  const { rows, at } = op.chains.get(u) || {},
+    here = rows?.find((r) => r.idx)?.idx,
+    there = indexPrices()[u];
+  const known = [
+    [rysk.at, listed],
+    [at, here],
+    [op.index?.at, there],
+  ].filter(([when, price]) => when && price > 0);
+  return known.reduce((a, b) => (b[0] > a[0] ? b : a), [0, listed])[1];
+}
 function earnView() {
   const type = ryskType(),
     state = rysk[type],
@@ -120,7 +132,7 @@ function earnView() {
   const expiry = expiries.includes(state.expiry) ? state.expiry : nearest(expiries, Date.now() / 1000 + 36 * DAY);
   const all = series.filter((r) => r.expiry === expiry && r.apr != null).sort((a, b) => a.strike - b.strike);
   const listed = all.length ? all : series.filter((r) => r.expiry === expiry);
-  const spot = listed[0].spot;
+  const spot = newestPrice(state.under, listed[0].spot);
   let strikes = listed.filter((r) => (type === 'put' ? r.strike < spot * 1.005 : r.strike > spot * 0.995));
   if (!strikes.length) strikes = listed;
   strikes = type === 'put' ? strikes.slice(-5) : strikes.slice(0, 5);
@@ -183,7 +195,12 @@ function earnView() {
     ...base,
     ready: true,
     unders,
-    prices: Object.fromEntries(unders.map((u) => [u, markets.find((r) => r.underlying === u).spot])),
+    prices: Object.fromEntries(
+      unders.map((u) => [
+        u,
+        u === state.under ? spot : newestPrice(u, markets.find((r) => r.underlying === u).spot),
+      ]),
+    ),
     under: state.under,
     spot,
     routes: routes.map(({ key: k, label }) => ({ key: k, label })),
@@ -512,7 +529,7 @@ function publish() {
 function scheduleOptions() {
   if (!optOpen()) return;
   const ladder = deriveOpen();
-  const waiting = ladder ? !op.chains.has(op.u) : !rysk.at;
+  const waiting = ladder ? !op.chains.has(op.u) : Date.now() - (rysk.at || 0) > 60000;
   op.retries = waiting ? Math.min((op.retries || 0) + 1, 5) : 0;
   const delay = waiting
     ? Math.min(8000, 500 * 2 ** (op.retries - 1))
