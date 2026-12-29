@@ -160,6 +160,8 @@ function freePrices(chart, candles, box, fit, moved = () => {}) {
   };
 }
 
+// Half the height of a label on the price axis.
+const LABEL = 9;
 export function chartTools(chart, candles, volume, box, fit = (base) => base()) {
   let kept = [],
     keptKey = '',
@@ -189,7 +191,8 @@ export function chartTools(chart, candles, volume, box, fit = (base) => base()) 
     cancelAnimationFrame(placing);
     placing = requestAnimationFrame(() => {
       const y = away && candles.priceToCoordinate(away.price),
-        out = box.clientHeight && y != null && away && (y < 0 || y > prices.height());
+        // Just past the edge its own label is still drawn there, so it does not need another one on top.
+        out = box.clientHeight && y != null && away && (y < -LABEL || y > prices.height() + LABEL);
       tag.hidden = !out;
       if (!out) return;
       tag.textContent = (y < 0 ? '↑ ' : '↓ ') + away.away;

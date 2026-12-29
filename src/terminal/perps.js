@@ -58,8 +58,8 @@ function store(key, value) {
   }
 }
 let pp = {
-  coin: 'ETH',
-  sel: { v: 'hl', id: 'ETH' },
+  coin: 'BTC',
+  sel: { v: 'hl', id: 'BTC' },
   side: 'long',
   type: 'market',
   lev: 5,
@@ -92,7 +92,7 @@ let pp = {
   pslip: 0.005,
   pick: { kind: 'all', sort: 'vol', dir: -1, q: '', i: 0 },
   ind: stored('pp-ind', { Volume: true }),
-  unit: stored('pp-unit', 'usd'),
+  unit: stored('pp-unit', 'coin'),
   favs: new Set(stored('pp-favs', [])),
 };
 
@@ -1241,6 +1241,11 @@ function renderPerps(fromTick) {
     pollBook();
   }
   renderPositions2();
+  // Bitcoin is where the page starts. Should it ever be missing, the first market there is.
+  if (pp.sel.id === 'BTC' && pp.markets.length && !selRow()) {
+    pp.coin = pp.markets[0].name;
+    pp.sel = { v: 'hl', id: pp.coin };
+  }
   const r = selRow();
   // Until the prices are there the page shows its shapes, and a connected wallet has nothing to press yet.
   if ((!r || (isHl(r) && !market(r.id))) && terminalState.account && $('ppMargin').querySelector('.bone')) {
@@ -1253,8 +1258,8 @@ function renderPerps(fromTick) {
     loadMarkets(r.dex || '')
       .then(() => {
         if (!market(r.id)) {
-          pp.sel = { v: 'hl', id: 'ETH' };
-          pp.coin = 'ETH';
+          pp.coin = (market('BTC') || pp.markets[0]).name;
+          pp.sel = { v: 'hl', id: pp.coin };
         }
         renderPerps();
       })
@@ -1469,6 +1474,11 @@ function writeSize(value, touched) {
   $('ppSz').dispatchEvent(new Event('input', { bubbles: true }));
   sizeTouched = touched;
 }
+// The size someone without a wallet starts from: 0.1 BTC, and in other markets a round amount worth about $5,000.
+function exampleSize(r) {
+  if (pp.unit !== 'coin') return 5000;
+  return r.s === 'BTC' ? 0.1 : +coinsFor(5000).toPrecision(1) || '';
+}
 // The market the size was last read for.
 let sized = null;
 const sameCoin = (was, r) => was.n === r.n && Math.abs(sizePx() / was.px - 1) < 0.05;
@@ -1503,14 +1513,14 @@ function renderTicket() {
   if (!r) return;
   if (!sizeTouched && sizeOwner !== terminalState.account && sizePx() > 0) {
     sizeOwner = terminalState.account;
-    return writeSize(sizeOwner ? '' : inUnit(5000), false);
+    return writeSize(sizeOwner ? '' : exampleSize(r), false);
   }
   // Another market: the same dollars, not the same number of another coin.
   const here = r.v + ':' + r.id;
   if (sized && sized.at !== here && pp.unit === 'coin' && sizePx() > 0 && !sameCoin(sized, r)) {
     const { usd } = sized;
     sized = null;
-    if (usd > 0) return writeSize(inUnit(usd), sizeTouched);
+    if (usd > 0) return writeSize(sizeTouched ? inUnit(usd) : exampleSize(r), sizeTouched);
   }
   if (sizePx() > 0) sized = { at: here, n: r.n, px: sizePx(), usd: sizeUsd() };
   sizeUnit(r);
@@ -1950,8 +1960,11 @@ function pickList() {
   const g = new Map();
   for (const r of rows) (g.get(r.s) || g.set(r.s, []).get(r.s)).push(r);
   const list = [...g].map(([s, rs]) => {
-    const deep = rs.reduce((a, b) => (depthOf(b, long) > depthOf(a, long) ? b : a)),
-      rec = recommend(rs, long, size, fees);
+    // A market opens where it can be traded. A venue that is view only comes up when there is no other.
+    const mine = rs.filter(canTrade),
+      open = mine.length ? mine : rs;
+    const deep = open.reduce((a, b) => (depthOf(b, long) > depthOf(a, long) ? b : a)),
+      rec = recommend(open, long, size, fees);
     const pick = rec?.row || deep,
       sum = (k) => (rs.some((r) => r[k] != null) ? rs.reduce((a, r) => a + (r[k] || 0), 0) : null);
     return {

@@ -1714,6 +1714,8 @@ test('Perps sits in the same column as Credit and the size drives the margin', a
   await page.goto('/#lend');
   const credit = await column('#lendPage .pair');
   await page.locator('.side-nav [href="#perps"]').click();
+  await page.locator('#ppUnit').getByRole('button', { name: 'USD' }).click();
+  await page.locator('#ppSz').fill('5000');
   await expect(page.locator('#ppMargin')).toHaveText('$1,000');
   expect(await column('#ppTicket .pair')).toEqual(credit);
   await expect(page.locator('#ppGo')).toBeInViewport({ ratio: 1 });
@@ -1747,7 +1749,53 @@ test('Perps sits in the same column as Credit and the size drives the margin', a
   await page.locator('#ppUnit').getByRole('button', { name: 'ETH' }).click();
   await page.reload();
   await expect(page.locator('#ppUnit [aria-pressed=true]')).toHaveText('ETH');
-  await expect(page.locator('#ppSz')).toHaveValue('2.5');
+  await expect(page.locator('#ppSz')).toHaveValue('3');
+});
+
+test('Without a wallet Perps starts from 0.1 BTC, and other markets from a round amount', async ({ page }) => {
+  await injectWallets(page);
+  const at = (px) => ({
+    markPx: px,
+    midPx: px,
+    oraclePx: px,
+    prevDayPx: px,
+    funding: '0',
+    dayNtlVlm: '500000',
+    openInterest: '900',
+  });
+  await page.route('https://api.hyperliquid.xyz/info', (route) =>
+    route.request().postDataJSON().type === 'metaAndAssetCtxs'
+      ? route.fulfill({
+          json: [
+            {
+              universe: [
+                { name: 'BTC', szDecimals: 5, maxLeverage: 40 },
+                { name: 'ETH', szDecimals: 4, maxLeverage: 25 },
+              ],
+            },
+            [at('80000'), at('1423.8')],
+          ],
+          headers: { 'access-control-allow-origin': '*' },
+        })
+      : route.fallback(),
+  );
+  await page.goto('/#perps');
+  await expect(page.locator('#ppCoin')).toHaveText('BTC');
+  await expect(page.locator('#ppSz')).toHaveValue('0.1');
+  await expect(page.locator('#ppUnit [aria-pressed=true]')).toHaveText('BTC');
+  await expect(page.locator('#ppEqv')).toHaveText('$8,000.00');
+  await expect(page.locator('#ppMargin')).toHaveText('$1,600');
+  await page.locator('#ppPickBtn').click();
+  await page.locator('#ppSearch').fill('ETH');
+  await page.locator('#ppPkRows').getByText('ETH', { exact: true }).first().click();
+  await expect(page.locator('#ppCoin')).toHaveText('ETH');
+  await expect(page.locator('#ppSz')).toHaveValue('4');
+  // The market opened where it can be traded, not on a cheaper venue that is view only.
+  await expect(page.locator('#ppVenueBtn')).toContainText(/Hyperliquid|GMX|gTrade/);
+  await expect(page.locator('#ppTicket')).toBeVisible();
+  // A connected account can trade right away, so it never starts with an example in the box.
+  await connect(page);
+  await expect(page.locator('#ppSz')).toHaveValue('');
 });
 
 test('One Hyperliquid approval lasts across reloads: open, close and cancel without asking the wallet again', async ({
@@ -1862,6 +1910,7 @@ test('One Hyperliquid approval lasts across reloads: open, close and cancel with
   expect((await asked()).filter((t) => /ApproveAgent/.test(t))).toHaveLength(1);
   const signatures = (await asked()).length;
 
+  await page.locator('#ppUnit').getByRole('button', { name: 'USD' }).click();
   await page.locator('#ppSz').fill('50');
   await page.locator('#ppGo').click();
   await expect.poll(() => sent.filter((a) => a.type === 'order').length).toBe(1);
@@ -2360,7 +2409,7 @@ test('Chart prices can be dragged and scaled by hand, and fit again with one cli
   const away = chart.locator('.chart-away');
   await expect(away).toHaveText('↓ Liquidation $1,640, 18% lower');
   // A size or leverage of your own brings the line into view.
-  await page.locator('#ppQuick').getByRole('button', { name: '1,000', exact: true }).click();
+  await page.locator('#ppQuick').getByRole('button', { name: '$1,000', exact: true }).click();
   await expect(away).toBeHidden();
   await expect(auto).toBeHidden();
   // So far off that the candles would go flat: one click shows it, another goes back.

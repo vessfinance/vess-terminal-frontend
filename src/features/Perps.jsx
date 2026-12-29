@@ -47,7 +47,7 @@ export default function Perps({ view, terminal }) {
             <span id="ppIcon" aria-hidden="true">
               <Bone kind="round" />
             </span>
-            <span id="ppCoin">ETH</span>
+            <span id="ppCoin">BTC</span>
             <svg viewBox="0 0 12 8" aria-hidden="true">
               <path d="M1 1.5l5 5 5-5" />
             </svg>
@@ -220,15 +220,15 @@ export default function Perps({ view, terminal }) {
               <span className="caption">Position size</span>
               <Amount
                 id="ppSz"
-                label="Position size in US dollars"
-                initial="5000"
+                label="Position size in BTC"
+                initial="0.1"
                 unit={
                   <div className="switch" id="ppUnit" role="group" aria-label="Size in">
-                    <button type="button" data-v="usd" aria-pressed="true">
+                    <button type="button" data-v="usd" aria-pressed="false">
                       USD
                     </button>
-                    <button type="button" data-v="coin" aria-pressed="false">
-                      ETH
+                    <button type="button" data-v="coin" aria-pressed="true">
+                      BTC
                     </button>
                   </div>
                 }
