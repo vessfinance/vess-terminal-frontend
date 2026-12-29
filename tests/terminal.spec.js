@@ -2228,7 +2228,8 @@ test('The options chart shows prices, volatility, payoff and open interest', asy
   await expect(half.locator('.under')).toContainText(/^\+\$[\d,]+ profit, [\d.]+× what you paid$/);
   await expect(aim).toContainText('+$');
   for (let i = 0; i < 12; i++) await aim.press('ArrowLeft');
-  await expect(what).toContainText(', about');
+  await expect(what).toContainText('and you sell on');
+  await expect(half.locator('.under')).toContainText('About +$');
   await expect.poll(atEnd).toBeGreaterThan(end);
   await aim.press('ArrowRight');
   // It moves by hand as well, up and down and sideways, and by a click on the days ahead.
@@ -2260,6 +2261,30 @@ test('The options chart shows prices, volatility, payoff and open interest', asy
   await expect(chart).toContainText('60 ETH in calls');
   await page.goto('/#options/ladder');
   await expect(page.locator('#chainPage .graphs')).toBeVisible();
+});
+
+test('The full options chain opens with an order ready and goes back to where it was opened', async ({ page }) => {
+  await page.goto('/#options/down');
+  await page.getByRole('link', { name: 'All options' }).click();
+  const chain = page.locator('#chainPage'),
+    order = page.locator('#opTicket');
+  await expect(chain).toBeVisible();
+  // Its picked price is marked in the table and stays readable under the cursor.
+  await expect(order).toContainText(/ETH \$[\d,]+ call/);
+  await expect(chain.locator('button.buy')).toHaveCount(1);
+  const picked = chain.locator('button.buy'),
+    color = () => picked.evaluate((e) => getComputedStyle(e).backgroundColor);
+  const before = await color();
+  await picked.hover();
+  expect(await color()).toBe(before);
+  await expect(page.getByText('Pick a price in the table')).toHaveCount(0);
+  await expect(chain.getByRole('link', { name: 'Covered calls' })).toHaveCount(0);
+  await chain.getByRole('link', { name: 'Back to options' }).click();
+  await expect(page).toHaveURL(/#options\/down$/);
+  await page.goto('/#options/ladder');
+  await page.reload();
+  await page.getByRole('link', { name: 'Back to options' }).click();
+  await expect(page).toHaveURL(/#options$/);
 });
 
 test('Multiply always opens something new, and an open position is changed in its own row', async ({ page }) => {

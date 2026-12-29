@@ -274,7 +274,7 @@ export function Buy({ s, act }) {
               most={spot * 5}
               onChange={aim}
             />{' '}
-            on {at ? day(at) + ', about' : ends}
+            {at ? 'and you sell on ' + day(at) : 'on ' + ends}
           </span>
           <div className={back <= cost ? 'dim' : ''}>
             <Result>{dollars(back)}</Result>
@@ -282,6 +282,7 @@ export function Buy({ s, act }) {
           <div className="under">
             {cost > 0 ? (
               <span>
+                {at ? 'About ' : ''}
                 {gain >= 0 ? '+' + dollars(gain) + ' profit' : dollars(-gain) + ' loss'},{' '}
                 {(back / cost).toFixed(1)}× what you paid
               </span>

@@ -781,7 +781,16 @@ function chainView() {
   const near = spot ? strikes.filter((x) => Math.abs(x.k / spot - 1) <= 0.25) : [];
   const partial = near.length >= 6 && near.length < strikes.length;
   if (!op.all && partial) strikes = near;
-  if (op.sel && !rows.some((r) => r.id === op.sel.id)) op.sel = null;
+  // The order beside the table is never empty: another date keeps the strike, else the call closest to the price.
+  if (!op.sel || op.sel.exp !== op.exp || !rows.some((r) => r.id === op.sel.id)) {
+    const calls = strikes.filter((x) => x.C),
+      middle = spot || calls[calls.length >> 1]?.k;
+    const row =
+      (op.sel && byStrike.get(op.sel.k)?.[op.sel.t]) || (calls.length && nearest(calls, middle, (x) => x.k).C);
+    if (!op.sel) op.side = 'buy';
+    op.sel = rows.find((r) => r.id === row?.id) || null;
+    op.quoteError = false;
+  }
   return {
     mode: 'chain',
     prices: indexPrices(),

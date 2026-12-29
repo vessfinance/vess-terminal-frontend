@@ -30,7 +30,7 @@ const ChainHead = () => (
   </>
 );
 
-export default function Chain({ s, act }) {
+export default function Chain({ s, act, back }) {
   const [phone, setPhone] = useState('C');
   const { spot, sel, side } = s;
   const strikes = s.strikes || [];
@@ -53,6 +53,11 @@ export default function Chain({ s, act }) {
   return (
     <div className="trade" id="chainPage">
       <div className="t-top">
+        <a className="t-back" href={back} aria-label="Back to options">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M19 12H5m7-7-7 7 7 7" />
+          </svg>
+        </a>
         <Picker
           id="chainAsset"
           label="Asset"
@@ -61,13 +66,6 @@ export default function Chain({ s, act }) {
           onChange={act.under}
         />
         <p className="t-price">{loading ? <Bone w="4em" /> : price(spot)}</p>
-        <nav className="t-nav" aria-label="Options">
-          <a href="#options/ladder" aria-current="page">
-            Options chain
-          </a>
-          <a href="#options/calls">Covered calls</a>
-          <a href="#options/puts">Cash-secured puts</a>
-        </nav>
       </div>
       {spot > 0 && strikes.length > 0 && <Look s={s} strikes={strikes} />}
       {loading && (
@@ -197,7 +195,14 @@ function Ticket({ s, act }) {
   const [now, setNow] = useState(true);
   const [notice, setNotice] = useState(null);
   useEffect(() => setNotice(null), [size, limit]);
-  if (!row) return <p className="c-hint">Pick a price in the table to buy or sell it.</p>;
+  if (!row)
+    return s.loading ? (
+      <div className="c-wait" aria-hidden="true">
+        {['100%', '9em', '100%', '100%', '100%'].map((w, i) => (
+          <Bone key={i} w={w} />
+        ))}
+      </div>
+    ) : null;
   const at = limit ?? best ?? '',
     n = +size,
     p = +at,

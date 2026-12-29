@@ -275,7 +275,7 @@ export default function PriceChart({
             role="slider"
             aria-label={'Example price for ' + asset}
             aria-valuenow={target}
-            aria-valuetext={price(target) + ' on ' + day(at ?? exp)}
+            aria-valuetext={price(target) + (at ? ', sold on ' : ' on ') + day(at ?? exp)}
             onPointerDown={drag}
             onPointerMove={drag}
             onLostPointerCapture={settle}

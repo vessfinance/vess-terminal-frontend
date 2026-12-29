@@ -84,9 +84,6 @@
   background-position: right 80%;
 }
 #ppVenueDD,
-.t-top .t-nav {
-  margin-left: auto;
-}
 .t-venue span,
 .t-stats dt {
   display: block;
@@ -696,26 +693,27 @@ label.t-pair b {
   color: var(--ink);
   font-size: 16px;
 }
-.t-nav {
-  display: flex;
-  gap: 26px;
+.t-back {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: 0 -22px 0 -12px;
+  border-radius: 50%;
+  color: rgb(var(--tone) / 0.72);
 }
-.t-nav a {
-  display: flex;
-  align-items: center;
-  min-height: 44px;
-  border-bottom: 2px solid transparent;
-  color: rgb(var(--tone) / 0.62);
-  font-size: 17px;
-  text-decoration: none;
-  white-space: nowrap;
-}
-.t-nav a:hover,
-.t-nav a[aria-current] {
+.t-back:hover {
+  background: rgb(var(--tone) / 0.08);
   color: var(--fg);
 }
-.t-nav a[aria-current] {
-  border-color: var(--accent);
+.t-back svg {
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .c-desk {
   display: grid;
@@ -741,10 +739,15 @@ label.t-pair b {
   gap: 0 18px;
   font-size: 15px;
 }
-.c-hint {
-  margin: 8px 0;
-  font-size: 16px;
-  color: rgb(var(--tone) / 0.72);
+.c-wait {
+  display: grid;
+  gap: 14px;
+}
+.c-wait > * {
+  height: 44px;
+}
+.c-desk .t-ticket:empty {
+  border: 0;
 }
 .c-name {
   margin: 0;
@@ -783,7 +786,7 @@ label.t-pair b {
   background: none;
   color: var(--fg);
 }
-.c-row button:hover:not(:disabled) {
+.c-row button:hover:not(:disabled, .buy, .sell) {
   background: rgb(var(--tone) / 0.1);
 }
 .c-row button.buy {
@@ -845,15 +848,6 @@ label.t-pair b {
   }
 }
 @media (max-width: 760px) {
-  .t-nav {
-    order: 5;
-    width: 100%;
-    flex-wrap: wrap;
-    gap: 0 18px;
-  }
-  .t-nav a {
-    font-size: 14px;
-  }
   .c-desk {
     display: flex;
     flex-direction: column;
@@ -894,8 +888,7 @@ label.t-pair b {
   }
 }
 @media (max-width: 760px) {
-  #ppVenueDD,
-  .t-top .t-nav {
+  #ppVenueDD {
     margin-left: 0;
   }
   .wrap.desk {
